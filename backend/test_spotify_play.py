@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -353,6 +354,156 @@ class AlbumCardTests(unittest.TestCase):
 
     def test_empty_album_is_blank_card(self):
         self.assertEqual(spotify.album_card(None), {"album": "", "artist": "", "image": ""})
+
+
+class RadioPlanningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_plans_from_context_then_runs_an_editor(self):
+        client = _client()
+        client._gemini_http = AsyncMock()
+        draft = {
+            "intent": "Christmas listening",
+            "arc": "Gospel into winter folk",
+            "tracks": [
+                {"artist": "Whitney Houston", "track": "Joy to the World", "reason": "Gospel bridge"},
+                {"artist": "", "track": "Broken row"},
+            ],
+        }
+        edited = {
+            "verdict": "Keep the Christmas anchor",
+            "tracks": [
+                {"artist": "Mahalia Jackson", "track": "Silent Night", "reason": "Devotional gospel"},
+            ],
+        }
+
+        def response(payload):
+            row = MagicMock()
+            row.status_code = 200
+            row.text = ""
+            row.json.return_value = {
+                "candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]
+            }
+            return row
+
+        client._gemini_http.post = AsyncMock(side_effect=[response(draft), response(edited)])
+        with patch.object(client, "_gemini_api_key", return_value="key"):
+            rows = await client._ask_gemini(
+                "Mariah Carey",
+                "O Holy Night",
+                album="Merry Christmas",
+                release_date="1994-10-28",
+                local_date="2026-11-23",
+            )
+
+        self.assertEqual(rows, [{"artist": "Mahalia Jackson", "track": "Silent Night"}])
+        self.assertEqual(client._gemini_http.post.await_count, 2)
+        first_prompt = client._gemini_http.post.await_args_list[0].kwargs["json"]["contents"][0]["parts"][0]["text"]
+        second_prompt = client._gemini_http.post.await_args_list[1].kwargs["json"]["contents"][0]["parts"][0]["text"]
+        self.assertIn("Merry Christmas", first_prompt)
+        self.assertIn("2026-11-23", first_prompt)
+        self.assertIn("semantic and cultural function", first_prompt)
+        self.assertIn("anchor is binding for every recommendation", first_prompt)
+        self.assertNotIn("Jeff Buckley", first_prompt)
+        self.assertIn("Do not repeat the seed composition", second_prompt)
+        self.assertIn("Whitney Houston", second_prompt)
+        generation = client._gemini_http.post.await_args_list[0].kwargs["json"]["generationConfig"]
+        self.assertEqual(generation["responseMimeType"], "application/json")
+        self.assertEqual(generation["responseSchema"]["required"], ["tracks"])
+
+    async def test_invalid_json_gets_one_strict_retry(self):
+        client = _client()
+        client._gemini_http = AsyncMock()
+        malformed = MagicMock()
+        malformed.status_code = 200
+        malformed.text = ""
+        malformed.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": '{"tracks": ['}]}}]
+        }
+        repaired = MagicMock()
+        repaired.status_code = 200
+        repaired.text = ""
+        repaired.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": '{"tracks": []}'}]}}]
+        }
+        client._gemini_http.post = AsyncMock(side_effect=[malformed, repaired])
+
+        with patch.object(client, "_gemini_api_key", return_value="key"):
+            result = await client._ask_gemini_json("Return tracks", 0.7)
+
+        self.assertEqual(result, {"tracks": []})
+        self.assertEqual(client._gemini_http.post.await_count, 2)
+        retry = client._gemini_http.post.await_args_list[1].kwargs["json"]
+        self.assertEqual(retry["generationConfig"]["temperature"], 0.1)
+        self.assertIn("previous response was not valid JSON", retry["contents"][0]["parts"][0]["text"])
+
+    async def test_build_uses_album_context_and_rejects_seed_composition_and_artist_repeat(self):
+        client = _client()
+        seed_response = MagicMock()
+        seed_response.status_code = 200
+        seed_response.json.return_value = {
+            "name": "O Holy Night",
+            "artists": [{"name": "Mariah Carey"}],
+            "album": {"name": "Merry Christmas", "release_date": "1994-10-28"},
+        }
+        client._http.get = AsyncMock(return_value=seed_response)
+        suggestions = [
+            {"artist": "Aretha Franklin", "track": "O Holy Night"},
+            {"artist": "Whitney Houston", "track": "Joy to the World"},
+            {"artist": "Mahalia Jackson", "track": "Silent Night"},
+            {"artist": "Whitney Houston", "track": "The First Noel"},
+        ]
+        found = {
+            ("Aretha Franklin", "O Holy Night"): {
+                "uri": "spotify:track:aretha",
+                "name": "O Holy Night",
+                "artist": "Aretha Franklin",
+            },
+            ("Whitney Houston", "Joy to the World"): {
+                "uri": "spotify:track:whitney-joy",
+                "name": "Joy to the World",
+                "artist": "Whitney Houston",
+            },
+            ("Mahalia Jackson", "Silent Night"): {
+                "uri": "spotify:track:mahalia",
+                "name": "Silent Night",
+                "artist": "Mahalia Jackson",
+            },
+            ("Whitney Houston", "The First Noel"): {
+                "uri": "spotify:track:whitney-noel",
+                "name": "The First Noel",
+                "artist": "Whitney Houston",
+            },
+        }
+        planner = AsyncMock(return_value=suggestions)
+        finder = AsyncMock(side_effect=lambda artist, track: found[(artist, track)])
+        with (
+            patch.object(client, "_headers", AsyncMock(return_value={"Authorization": "Bearer x"})),
+            patch.object(client, "_gemini_api_key", return_value="key"),
+            patch.object(client, "_ask_gemini", planner),
+            patch.object(client, "_find_track_meta", finder),
+        ):
+            result = await client.build_radio_queue(
+                "spotify:track:seed",
+                "O Holy Night",
+                "Mariah Carey",
+            )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(
+            [row["uri"] for row in result["queue"]],
+            ["spotify:track:seed", "spotify:track:whitney-joy", "spotify:track:mahalia"],
+        )
+        kwargs = planner.await_args.kwargs
+        self.assertEqual(kwargs["album"], "Merry Christmas")
+        self.assertEqual(kwargs["release_date"], "1994-10-28")
+        self.assertRegex(kwargs["local_date"], r"^\d{4}-\d{2}-\d{2}$")
+
+
+class RadioTitleTests(unittest.TestCase):
+    def test_version_suffix_does_not_hide_a_repeated_composition(self):
+        self.assertEqual(
+            spotify._radio_title_key("O Holy Night - Remastered 2019"),
+            spotify._radio_title_key("O Holy Night"),
+        )
 
 
 if __name__ == "__main__":

@@ -7,7 +7,9 @@ import os
 import re
 import time
 import urllib.parse
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -47,6 +49,43 @@ Dislikes: generic college rock, try-hard energy, anything normatively loud and \
 empty. Not a Queen or Prince person. No Danish "poetic" rap.
 Emotional register: depth, warmth, darkness, devotion, yearning. The sad/deep \
 song always wins over the happy/sharp one."""
+
+RADIO_LISTENER_PROFILE = """\
+A musician and deep listener with roots in folk, soul, reggae and the \
+singer-songwriter tradition, but open to any language, continent and genre. \
+The common thread is melodic intelligence: blue notes, minor/major tension and \
+bittersweet hooks. Values mood continuity above all; discovery should feel like \
+the next logical step. Avoid bright, obvious, generic, try-hard, normatively \
+loud or emotionally empty choices. Prefer depth, warmth, darkness, devotion and \
+yearning. The sad or deep song wins over the happy or sharp one."""
+
+
+def _valid_radio_suggestions(rows: object) -> list[dict]:
+    """Keep only the small, trusted shape used for Spotify lookup."""
+    if not isinstance(rows, list):
+        return []
+    valid: list[dict] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        artist = str(row.get("artist") or "").strip()
+        track = str(row.get("track") or "").strip()
+        if artist and track:
+            valid.append({"artist": artist, "track": track})
+    return valid
+
+
+def _radio_title_key(title: str) -> str:
+    """Compare compositions while ignoring common release/version suffixes."""
+    value = re.sub(r"\s*[\(\[].*?[\)\]]", "", title or "")
+    value = re.sub(
+        r"\s+-\s+(?:live|remaster(?:ed)?|radio edit|single version|album version).*$",
+        "",
+        value,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"[^a-z0-9]+", "", value.casefold())
+
 
 # ─── BeoLink multiroom ────────────────────────────────────────────────────────
 # M5 = Spotify Connect master, A9 = BeoLink listener
@@ -1091,46 +1130,149 @@ class Spotify:
             print(f"[Gemini transcription] error: {exc}")
             return False, "Tale-API fejlede"
 
-    async def _ask_gemini(self, artist: str, track: str, n: int = 10) -> list[dict]:
-        """Ask Gemini for track recommendations. Returns list of {artist, track}."""
+    async def _ask_gemini_json(self, prompt: str, temperature: float) -> dict | list | None:
+        """Ask Gemini for JSON without leaking parsing details into radio planning."""
         key = self._gemini_api_key()
         if not key:
             print(
                 "[Gemini] mangler nøgle: sæt GEMINI_API_KEY eller "
                 "gemini_api_key i spotify_config.json"
             )
-            return []
+            return None
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{GEMINI_MODEL}:generateContent?key={key}"
         )
-        prompt = (
-            f'I\'m listening to "{track}" by {artist}.\n'
-            f'Suggest {n} songs that match the mood, style and vibe of this specific recording.\n'
-            f'Think about: tempo, instrumentation, vocal style, era, genre, emotional tone.\n'
-            f'Don\'t just pick songs by the same artist — cast a wide net across artists who share this feel.\n\n'
-            f'LISTENER PROFILE — tailor recommendations to this person:\n'
-            f'{LISTENER_PROFILE}\n\n'
-            f'Return ONLY a JSON array, no markdown, no explanation. '
-            f'Each element: {{"artist": "...", "track": "..."}}'
-        )
-        try:
-            r = await self._gemini_http.post(url, json={
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.7},
-            })
-            if r.status_code != 200:
-                print(f"[Gemini] error: {r.status_code} {r.text[:200]}")
-                return []
-            text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-            if text.startswith("```"):
-                text = text.split("\n", 1)[1]
-            if text.endswith("```"):
-                text = text.rsplit("```", 1)[0]
-            return json.loads(text.strip())
-        except Exception as e:
-            print(f"[Gemini] error: {e}")
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "intent": {"type": "STRING"},
+                "anchor": {"type": "STRING"},
+                "arc": {"type": "STRING"},
+                "verdict": {"type": "STRING"},
+                "tracks": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "artist": {"type": "STRING"},
+                            "track": {"type": "STRING"},
+                            "reason": {"type": "STRING"},
+                        },
+                        "required": ["artist", "track"],
+                    },
+                },
+            },
+            "required": ["tracks"],
+        }
+        for attempt in range(2):
+            strict_prompt = prompt
+            if attempt:
+                strict_prompt += (
+                    "\nYour previous response was not valid JSON. Try once more and "
+                    "return only data that conforms exactly to the response schema."
+                )
+            try:
+                r = await self._gemini_http.post(url, json={
+                    "contents": [{"parts": [{"text": strict_prompt}]}],
+                    "generationConfig": {
+                        "temperature": temperature if not attempt else 0.1,
+                        "responseMimeType": "application/json",
+                        "responseSchema": schema,
+                    },
+                })
+                if r.status_code != 200:
+                    print(f"[Gemini] error: {r.status_code} {r.text[:200]}")
+                    return None
+                text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                if text.startswith("```"):
+                    text = text.split("\n", 1)[1]
+                if text.endswith("```"):
+                    text = text.rsplit("```", 1)[0]
+                return json.loads(text.strip())
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
+                if attempt:
+                    print(f"[Gemini] invalid JSON: {exc}")
+                    return None
+            except Exception as exc:
+                print(f"[Gemini] error: {exc}")
+                return None
+        return None
+
+    async def _ask_gemini(
+        self,
+        artist: str,
+        track: str,
+        n: int = 10,
+        *,
+        album: str = "",
+        release_date: str = "",
+        local_date: str = "",
+    ) -> list[dict]:
+        """Plan, then independently edit, a context-aware radio continuation."""
+        if not self._gemini_api_key():
             return []
+        if not local_date:
+            local_date = datetime.now(ZoneInfo("Europe/Copenhagen")).date().isoformat()
+
+        draft_count = max(n + 6, 16)
+        recording = f'"{track}" by {artist}'
+        if album:
+            recording += f', from the album "{album}"'
+        if release_date:
+            recording += f" ({release_date})"
+        curator_prompt = f"""\
+You are an expert human radio programmer. Build an ordered continuation after this exact seed recording:
+SEED: {recording}
+LOCAL CONTEXT: Copenhagen, {local_date}. The listener deliberately chose this track and requested radio from it.
+
+Interpret intent before similarity. Priority order:
+1. The seed's semantic and cultural function and the listener's likely reason for choosing it now.
+2. The exact recording's sound, emotional register, vocal character, instrumentation and era.
+3. The listener profile as a filter inside that context, never as permission to leave it.
+
+First declare one concrete semantic/cultural anchor. Infer relevant occasion and season from title, album and date; the album title is semantic evidence, not decoration. When they indicate an occasion or season, that anchor is binding for every recommendation. Do not reduce a culturally specific seed to generic words such as spiritual, yearning, energetic or soaring vocal.
+
+Design a continuous arc. The first three tracks must be close bridges from the exact recording; later tracks may widen carefully without abandoning the seed's function. Avoid obvious filler, abrupt genre jumps, repeated artists, repeated compositions and novelty choices. Every recommendation must be a real released recording likely searchable on Spotify under exactly the supplied artist and title.
+
+LISTENER PROFILE:
+{RADIO_LISTENER_PROFILE}
+
+Return JSON only:
+{{"intent":"one concrete sentence","anchor":"one binding cultural/seasonal/occasion anchor","arc":"one concrete sentence","tracks":[{{"artist":"...","track":"...","reason":"state the direct relationship to the anchor"}}]}}
+Return exactly {draft_count} tracks."""
+        draft = await self._ask_gemini_json(curator_prompt, 0.65)
+        draft_tracks = draft.get("tracks", []) if isinstance(draft, dict) else []
+        draft_tracks = _valid_radio_suggestions(draft_tracks)
+        if not draft_tracks:
+            return []
+
+        edited_count = max(n + 4, 14)
+        editor_prompt = f"""\
+You are the final editor of a state-of-the-art radio playlist.
+Seed recording: {recording}
+Local context: Copenhagen, {local_date}; the listener deliberately chose the seed.
+
+Audit this proposal:
+{json.dumps(draft, ensure_ascii=False)}
+
+Hard requirements:
+- Read the proposal's declared intent and anchor first. They are binding, not advisory.
+- If the anchor names a season, holiday, ritual, occasion or cultural function, every retained track must have a direct relationship to that anchor.
+- The seed's semantic and cultural function outranks generic mood similarity.
+- Reject tracks connected only by abstract adjectives such as spiritual, yearning, energetic or beautiful.
+- Keep the inferred occasion or seasonal anchor whenever the seed and date support one.
+- Do not repeat the seed composition in another version.
+- No repeated composition or artist, filler, novelty choice or abrupt transition.
+- Every item must be a real released recording likely searchable on Spotify under exactly the supplied artist and title.
+- Order a deliberate arc: close bridges first, then widen gradually while preserving mood continuity.
+
+Return JSON only:
+{{"verdict":"one sentence","anchor":"repeat the binding anchor","tracks":[{{"artist":"...","track":"...","reason":"state its direct relationship to the anchor"}}]}}
+Return exactly {edited_count} tracks so Spotify has a few verified backfills."""
+        edited = await self._ask_gemini_json(editor_prompt, 0.25)
+        edited_tracks = edited.get("tracks", []) if isinstance(edited, dict) else []
+        return _valid_radio_suggestions(edited_tracks) or draft_tracks
 
     async def _find_track_meta(self, artist: str, track: str) -> dict | None:
         """Søg ét track; returner uri + visningsfelter til radio-kø."""
@@ -1169,23 +1311,34 @@ class Spotify:
 
         artist_name = seed_artist
         track_name = seed_name
+        album_name = ""
+        release_date = ""
         current_uri = seed_uri
-        if not track_name or not artist_name:
-            tid = seed_uri.split(":")[-1]
-            tr = await self._http.get(f"{API}/tracks/{tid}", headers=h, params={"market": "DK"})
-            if tr.status_code == 200:
-                tj = tr.json()
-                track_name = track_name or tj.get("name", "")
-                artist_name = artist_name or ", ".join(
-                    a["name"] for a in tj.get("artists", [])
-                )
+        tid = seed_uri.split(":")[-1]
+        tr = await self._http.get(f"{API}/tracks/{tid}", headers=h, params={"market": "DK"})
+        if tr.status_code == 200:
+            tj = tr.json()
+            track_name = track_name or tj.get("name", "")
+            artist_name = artist_name or ", ".join(
+                a["name"] for a in tj.get("artists", [])
+            )
+            album = tj.get("album") or {}
+            album_name = str(album.get("name") or "")
+            release_date = str(album.get("release_date") or "")
 
         if not self._gemini_api_key():
             return {
                 "ok": False,
                 "error": "Radio: mangler Gemini-nøgle på serveren (gemini_api_key i spotify_config.json eller GEMINI_API_KEY)",
             }
-        suggestions = await self._ask_gemini(artist_name, track_name)
+        local_date = datetime.now(ZoneInfo("Europe/Copenhagen")).date().isoformat()
+        suggestions = await self._ask_gemini(
+            artist_name,
+            track_name,
+            album=album_name,
+            release_date=release_date,
+            local_date=local_date,
+        )
         if not suggestions:
             return {
                 "ok": False,
@@ -1195,11 +1348,24 @@ class Spotify:
         tracks_meta: list[dict] = [
             {"uri": current_uri, "name": track_name, "artist": artist_name},
         ]
+        seed_title = _radio_title_key(track_name)
+        seen_uris = {current_uri}
+        seen_artists = {artist_name.casefold().strip()}
         for s in suggestions:
             meta = await self._find_track_meta(s["artist"], s["track"])
-            if meta and meta["uri"] != current_uri:
+            artist_key = meta["artist"].casefold().strip() if meta else ""
+            if (
+                meta
+                and meta["uri"] not in seen_uris
+                and _radio_title_key(meta["name"]) != seed_title
+                and artist_key not in seen_artists
+            ):
                 tracks_meta.append(meta)
+                seen_uris.add(meta["uri"])
+                seen_artists.add(artist_key)
                 print(f"[Radio] ✓ {s['track']} — {s['artist']}")
+                if len(tracks_meta) >= 11:
+                    break
             else:
                 print(f"[Radio] ✗ {s['track']} — {s['artist']}")
 
