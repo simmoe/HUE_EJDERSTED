@@ -123,3 +123,73 @@ async def expand_to_a9(source_prefix: str) -> None:
         await _nudge_m5_volume()
     except Exception as e:
         print(f"[BeoLink] expand error ({source_prefix}): {e}")
+
+
+async def quiet_house() -> dict:
+    """Airbnb mode: log this account off the M5's Spotify Connect, then put
+    both speakers in standby. Guests can still wake them and use AirPlay."""
+    result: dict = {}
+    try:
+        r = await _http.post(
+            f"http://{BEO_M5_IP}/api/stream/spotify:zeroconf",
+            data={"action": "resetUsers"},
+            timeout=8.0,
+        )
+        data = r.json() if r.content else {}
+        result["resetUsers"] = r.status_code == 200 and int(data.get("status") or 0) == 101
+    except Exception as e:
+        result["resetUsers"] = False
+        print(f"[BeoLink] M5 resetUsers failed: {e}")
+    for name, ip in (("m5", BEO_M5_IP), ("a9", BEO_A9_IP)):
+        try:
+            r = await _http.put(
+                f"http://{ip}:8080/BeoDevice/powerManagement/standby",
+                json={"standby": {"powerState": "standby"}},
+            )
+            result[f"{name}Standby"] = r.status_code < 300
+        except Exception as e:
+            result[f"{name}Standby"] = False
+            print(f"[BeoLink] {name} standby failed: {e}")
+    print(f"[BeoLink] quiet house {result}")
+    return result
+
+
+async def bluetooth_devices() -> list[dict]:
+    """Paired Bluetooth devices on the M5: [{address, name, connected}]."""
+    try:
+        r = await _http.get(f"http://{BEO_M5_IP}:8080/BeoDevice/bluetoothSettings")
+        data = r.json() if r.content else {}
+    except Exception as e:
+        print(f"[BeoLink] bluetooth list failed: {e}")
+        return []
+    found: list[dict] = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "deviceAddress" in node:
+                found.append({
+                    "address": str(node.get("deviceAddress") or ""),
+                    "name": str(node.get("deviceName") or ""),
+                    "connected": bool(node.get("connected")),
+                })
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(data)
+    return found
+
+
+async def forget_bluetooth(address: str) -> bool:
+    """Unpair one device from the M5 (guest phones after a stay)."""
+    from urllib.parse import quote
+    try:
+        r = await _http.delete(
+            f"http://{BEO_M5_IP}:8080/BeoDevice/bluetoothSettings/device/{quote(address, safe='')}"
+        )
+        return r.status_code < 300
+    except Exception as e:
+        print(f"[BeoLink] forget {address} failed: {e}")
+        return False

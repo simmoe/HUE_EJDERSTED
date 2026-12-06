@@ -35,6 +35,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 from zeroconf import ServiceBrowser, Zeroconf
 
+import airbnb_mode
 import audio_log
 import bo_dlna
 import bo_link
@@ -1024,6 +1025,7 @@ async def lifespan(app: FastAPI):
         else None
     )
     kiosk_task = asyncio.create_task(_kiosk_status_loop())
+    airbnb_task = asyncio.create_task(_airbnb_loop()) if _airbnb_enabled() else None
 
     zc = Zeroconf()
     if hub_config.bo_speakers_enabled():
@@ -1045,6 +1047,8 @@ async def lifespan(app: FastAPI):
     if air_log_task is not None:
         air_log_task.cancel()
     kiosk_task.cancel()
+    if airbnb_task:
+        airbnb_task.cancel()
     if _lights_after_ac_task is not None:
         _lights_after_ac_task.cancel()
     light_scenes.stop_all()
@@ -3939,6 +3943,113 @@ class _IconCacheMiddleware:
 
 
 app.add_middleware(_IconCacheMiddleware)
+
+
+# ─── Airbnb mode (home) ───────────────────────────────────────────────────────
+# personal-assistant writes the stays to Firestore; the hub decides by its own
+# clock. While a stay runs: no sound from our account or the hub, no garden
+# camera, kiosk shows only the clock. There is deliberately no LAN endpoint to
+# turn it off: guests are on this LAN.
+AIRBNB_GUARD_S = 30
+AIRBNB_REFRESH_S = 120
+AIRBNB_BT_FILE = BASE_DIR / "var" / "airbnb_bt.json"
+airbnb = airbnb_mode.AirbnbMode(BASE_DIR / "var" / "airbnb.json")
+
+
+def _airbnb_enabled() -> bool:
+    return hub_config.site() == "home"
+
+
+async def _airbnb_silence(reason: str) -> None:
+    state = _public_podcast_state()
+    if state.get("active"):
+        await podcast_player_clear()
+    await spotify.pause()
+    dlna_ok, dlna_detail = await bo_dlna.stop()
+    _audio("airbnb.silence", reason=reason, dlna=dlna_ok, detail=dlna_detail)
+
+
+async def _airbnb_enter() -> None:
+    status = airbnb.status()
+    _audio("airbnb.on", stay=status.get("current"), override=status.get("override"))
+    if not AIRBNB_BT_FILE.is_file():
+        devices = await bo_link.bluetooth_devices()
+        AIRBNB_BT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        AIRBNB_BT_FILE.write_text(json.dumps([d["address"] for d in devices]), encoding="utf-8")
+    await _airbnb_silence("enter")
+    quiet = await bo_link.quiet_house()
+    _audio("airbnb.quiet", **quiet)
+    await manager.broadcast({"type": "airbnb", **airbnb.status()})
+
+
+async def _airbnb_exit() -> None:
+    forgotten: list[str] = []
+    try:
+        known = set(json.loads(AIRBNB_BT_FILE.read_text(encoding="utf-8")))
+    except Exception:
+        known = None
+    if known is not None:
+        for device in await bo_link.bluetooth_devices():
+            if device["address"] and device["address"] not in known:
+                if await bo_link.forget_bluetooth(device["address"]):
+                    forgotten.append(device["name"] or device["address"])
+        AIRBNB_BT_FILE.unlink(missing_ok=True)
+    _audio("airbnb.off", forgotten=forgotten)
+    await manager.broadcast({"type": "airbnb", **airbnb.status()})
+
+
+async def _airbnb_guard() -> None:
+    """Backstop: our account or the hub must not be making sound."""
+    playing = await spotify.now_playing()
+    if isinstance(playing, dict) and playing.get("is_playing"):
+        await _airbnb_silence("guard.spotify")
+    elif _public_podcast_state().get("playing"):
+        await _airbnb_silence("guard.podcast")
+
+
+async def _airbnb_loop() -> None:
+    last_refresh = 0.0
+    while True:
+        try:
+            if time.monotonic() - last_refresh >= AIRBNB_REFRESH_S:
+                await airbnb.refresh(firebase_config=_load_firebase_config(), http_client=_http)
+                last_refresh = time.monotonic()
+            if airbnb.evaluate():
+                await (_airbnb_enter() if airbnb.active else _airbnb_exit())
+            elif airbnb.active:
+                await _airbnb_guard()
+        except Exception as exc:
+            print(f"[airbnb] loop error: {exc!r}", flush=True)
+        await asyncio.sleep(AIRBNB_GUARD_S)
+
+
+@app.get("/api/airbnb")
+async def airbnb_status():
+    if not _airbnb_enabled():
+        return {"active": False, "enabled": False}
+    return {"enabled": True, **airbnb.status()}
+
+
+class _AirbnbGateMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope["type"] == "http"
+            and airbnb.active
+            and airbnb_mode.blocks(scope.get("path") or "")
+        ):
+            response = JSONResponse(
+                {"ok": False, "error": "Lejligheden er udlejet (Airbnb-tilstand)"},
+                status_code=423,
+            )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_AirbnbGateMiddleware)
 
 # ─── Static files (SvelteKit build) — mount last ──────────────────────────────
 _PAGE = page_dir()

@@ -83,6 +83,26 @@
   let idleInterval: ReturnType<typeof setInterval>;
   let lastActivityAt = Date.now();
 
+  // Airbnb: while the flat is let out the kiosk is only a clock. The hub
+  // decides (GET /api/airbnb) and also refuses play/camera calls itself.
+  const AIRBNB_POLL_MS = 30_000;
+  let airbnbActive = $state(false);
+  let airbnbInterval: ReturnType<typeof setInterval>;
+  async function pollAirbnb() {
+    try {
+      const r = await fetch('/api/airbnb', { cache: 'no-store' });
+      const data = (await r.json()) as { active?: unknown };
+      airbnbActive = data.active === true;
+    } catch {
+      /* hub offline: keep the last answer */
+    }
+  }
+  $effect(() => {
+    if (!airbnbActive) return;
+    dimmed = true;
+    void setBrightness(60);
+  });
+
   async function setBrightness(level: number) {
     try { await fetch(`/api/brightness/${level}`, { method: 'PUT' }); } catch {}
   }
@@ -132,7 +152,7 @@
   }
 
   function resetDim(wakeKiosk = false) {
-    if (showSplash) return;
+    if (showSplash || airbnbActive) return;
     // pointermove is not a fullscreen user-activation. If it clears dimmed,
     // the real tap finds the clock already gone and never retries.
     if (dimmed && !wakeKiosk) return;
@@ -271,6 +291,8 @@
     updateClock();
     clockInterval = setInterval(updateClock, 1000);
     idleInterval = setInterval(updateIdleState, 500);
+    void pollAirbnb();
+    airbnbInterval = setInterval(pollAirbnb, AIRBNB_POLL_MS);
     void fetch('/api/config')
       .then((r) => r.json())
       .then((cfg) => {
@@ -334,6 +356,7 @@
     return () => {
       clearInterval(clockInterval);
       clearInterval(idleInterval);
+      clearInterval(airbnbInterval);
       clearInterval(audioTargetInterval);
       clearInterval(podcastPlayerInterval);
       document.removeEventListener('pointerdown', onDirectActivity);
