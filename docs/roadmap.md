@@ -87,7 +87,7 @@ so the new envelope lands in the new project and we migrate once.
 - Migrate data: `ejdersted/radioPlaylists` (must), `fossibot_garden/samples`
   (nice, for graphs). `player_*` and `security_garden` are ephemeral.
 - New `hub_globals.json` + SA JSON on both Pis; vault keys updated in
-  cursor-global-setup; registry entry updated.
+  personal-assistant; registry entry updated.
 
 **Done when.** Pull the garden router for ten minutes while the policy
 presses; after reconnect the `ac_off` event is in Firestore with the right

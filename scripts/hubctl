@@ -33,7 +33,7 @@ STATIC_ID_REMOTE = "/home/simmoe/HUE_EJDERSTED/static-id"
 SERVED_REMOTE = "/home/simmoe/HUE_EJDERSTED/served"
 BUILD_ID_NAME = "build-id"
 _SHA = re.compile(r"^[0-9a-f]{40}$")
-VAULT = Path.home() / "Documents/Git/cursor-global-setup/.cursor-local/vault/secrets.payload.json"
+VAULT = Path.home() / "Documents/github/personal-assistant/.local/vault/secrets.payload.json"
 HOME_IDENTITY = Path.home() / ".ssh" / "hue_ejdersted_ed25519"
 SITES = {
     "home": {
@@ -60,7 +60,7 @@ def _die(msg: str, code: int = 2) -> None:
 
 def _vault() -> dict:
     if not VAULT.is_file():
-        _die("Vault payload missing. In cursor-global-setup: npm run vault:decrypt")
+        _die("Vault payload missing. In personal-assistant: npm run vault:decrypt")
     return json.loads(VAULT.read_text(encoding="utf-8"))
 
 
