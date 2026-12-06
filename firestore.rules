@@ -1,15 +1,14 @@
-// p5-diary-ca5f7 ONLY.
-// Fetched live 2026-08-30 from projects/p5-diary-ca5f7/releases/cloud.firestore
-// ruleset 24677326-ab99-4748-b8da-ff5e3750c64b (createTime 2022-02-22).
-// Do not deploy this file to p5-firebase-eebc1 (informatik / chord / min-økonomi).
+// p5-diary-ca5f7 ONLY. Do not deploy this file to p5-firebase-eebc1.
+// Deploy from this repo: firebase deploy --only firestore:rules --project p5-diary-ca5f7
 //
-// Assumed data on this project includes the diary app plus Ejdersted:
-//   ejdersted/radioPlaylists, savedAlbums, player_home, player_garden, security_garden
-//   ejdersted/fossibot_garden + fossibot_garden/samples/{yyyyMMddTHHmm}
-//   ejdersted/air_garden + air_garden/samples/{yyyyMMddTHHmm}
-//   ejdersted/audio_home + audio_garden /events/{id} (hub-written playback log)
-// The live catch-all is test-mode until 2027-03-24. Keep it. New matches
-// use the same window so other sites on this project stay unchanged.
+// Everything the hubs, the kiosk and personal-assistant's airbnb-sync use lives
+// under ejdersted/** (player_*, podcasts, savedAlbums, radioPlaylists,
+// security_garden, gate_garden, airbnb_home, fossibot_garden/samples,
+// air_garden/samples, audio_*/events, camera facing). None of them sign in, so
+// that subtree stays open without an expiry date.
+//
+// The old test-mode catch-all (from 2022, diary app) is kept unchanged and
+// lapses by itself on 2027-03-24. After that only ejdersted/** is reachable.
 
 rules_version = '2';
 service cloud.firestore {
@@ -19,17 +18,22 @@ service cloud.firestore {
           request.time < timestamp.date(2027, 3, 24);
     }
 
+    match /ejdersted/{document=**} {
+      allow read, write: if true;
+    }
+
+    // Older explicit blocks, kept so a deploy never drops a live match.
     match /ejdersted/fossibot_garden {
-      allow read, write: if request.time < timestamp.date(2027, 3, 24);
+      allow read, write: if true;
       match /samples/{sampleId} {
-        allow read, write: if request.time < timestamp.date(2027, 3, 24);
+        allow read, write: if true;
       }
     }
 
     match /ejdersted/air_garden {
-      allow read, write: if request.time < timestamp.date(2027, 3, 24);
+      allow read, write: if true;
       match /samples/{sampleId} {
-        allow read, write: if request.time < timestamp.date(2027, 3, 24);
+        allow read, write: if true;
       }
     }
   }
