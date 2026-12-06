@@ -116,5 +116,18 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(mode.status(_at("2026-12-30T03:00:00+01:00"))["active"])
 
 
+class RestartTests(unittest.TestCase):
+    def test_a_stay_that_ended_while_down_still_exits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "airbnb.json"
+            cache.write_text(json.dumps({"stays": [STAY]}), encoding="utf-8")
+            first = airbnb_mode.AirbnbMode(cache)
+            self.assertTrue(first.evaluate(_at("2026-12-30T03:00:00+01:00")))
+            again = airbnb_mode.AirbnbMode(cache)
+            self.assertTrue(again.active)
+            self.assertTrue(again.evaluate(_at("2027-01-05T09:00:00+01:00")))
+            self.assertFalse(again.active)
+
+
 if __name__ == "__main__":
     unittest.main()

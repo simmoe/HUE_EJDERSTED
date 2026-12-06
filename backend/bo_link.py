@@ -154,24 +154,43 @@ async def quiet_house() -> dict:
     return result
 
 
-async def bluetooth_devices() -> list[dict]:
-    """Paired Bluetooth devices on the M5: [{address, name, connected}]."""
+async def set_bluetooth_open(ip: str, open_: bool) -> bool:
+    """Open: anyone nearby can pair and connect (guests during a stay).
+    Closed: no pairing or reconnect without the speaker's own button."""
+    url = f"http://{ip}:8080/BeoDevice/bluetoothSettings/deviceSettings"
     try:
-        r = await _http.get(f"http://{BEO_M5_IP}:8080/BeoDevice/bluetoothSettings")
-        data = r.json() if r.content else {}
+        current = (await _http.get(url)).json().get("deviceSettings") or {}
+        body = {
+            "deviceSettings": {
+                "deviceName": current.get("deviceName") or "",
+                "bluetoothOn": bool(current.get("bluetoothOn", True)),
+                "alwaysOpen": open_,
+                "discoverabilityMode": "discoverable" if open_ else "notDiscoverable",
+                "reconnectMode": "manual" if open_ else "disabled",
+            }
+        }
+        r = await _http.put(url, json=body)
+        return r.status_code < 300
     except Exception as e:
-        print(f"[BeoLink] bluetooth list failed: {e}")
-        return []
-    found: list[dict] = []
+        print(f"[BeoLink] bluetooth open={open_} on {ip} failed: {e}")
+        return False
+
+
+async def forget_all_bluetooth(ip: str) -> list[str]:
+    """Unpair every device on one speaker. Returns the names removed."""
+    from urllib.parse import quote
+    removed: list[str] = []
+    try:
+        data = (await _http.get(f"http://{ip}:8080/BeoDevice/bluetoothSettings")).json()
+    except Exception as e:
+        print(f"[BeoLink] bluetooth list on {ip} failed: {e}")
+        return removed
+    devices: list[dict] = []
 
     def walk(node):
         if isinstance(node, dict):
             if "deviceAddress" in node:
-                found.append({
-                    "address": str(node.get("deviceAddress") or ""),
-                    "name": str(node.get("deviceName") or ""),
-                    "connected": bool(node.get("connected")),
-                })
+                devices.append(node)
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -179,17 +198,16 @@ async def bluetooth_devices() -> list[dict]:
                 walk(value)
 
     walk(data)
-    return found
-
-
-async def forget_bluetooth(address: str) -> bool:
-    """Unpair one device from the M5 (guest phones after a stay)."""
-    from urllib.parse import quote
-    try:
-        r = await _http.delete(
-            f"http://{BEO_M5_IP}:8080/BeoDevice/bluetoothSettings/device/{quote(address, safe='')}"
-        )
-        return r.status_code < 300
-    except Exception as e:
-        print(f"[BeoLink] forget {address} failed: {e}")
-        return False
+    for device in devices:
+        address = str(device.get("deviceAddress") or "")
+        if not address:
+            continue
+        try:
+            r = await _http.delete(
+                f"http://{ip}:8080/BeoDevice/bluetoothSettings/device/{quote(address, safe='')}"
+            )
+            if r.status_code < 300:
+                removed.append(str(device.get("deviceName") or address))
+        except Exception as e:
+            print(f"[BeoLink] forget {address} on {ip} failed: {e}")
+    return removed

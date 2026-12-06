@@ -79,8 +79,17 @@ class AirbnbMode:
     def __init__(self, cache_path: Path):
         self._cache_path = cache_path
         self.doc: dict[str, Any] = self._load_cache()
-        self.active = False
+        # Remember the last decision across restarts, so a stay that ended
+        # while the hub was down still runs its exit (close Bluetooth etc.).
+        self._active_path = cache_path.with_name(cache_path.stem + "_active.json")
+        self.active = self._load_active()
         self.last_fetch_ok = False
+
+    def _load_active(self) -> bool:
+        try:
+            return json.loads(self._active_path.read_text(encoding="utf-8")) is True
+        except Exception:
+            return False
 
     def _load_cache(self) -> dict[str, Any]:
         try:
@@ -141,6 +150,12 @@ class AirbnbMode:
         now = now or datetime.now(timezone.utc)
         was = self.active
         self.active = is_active(self.doc, now)
+        if was != self.active:
+            try:
+                self._active_path.parent.mkdir(parents=True, exist_ok=True)
+                self._active_path.write_text(json.dumps(self.active), encoding="utf-8")
+            except Exception as exc:
+                print(f"[airbnb] state write failed: {exc}", flush=True)
         return was != self.active
 
     def status(self, now: datetime | None = None) -> dict[str, Any]:

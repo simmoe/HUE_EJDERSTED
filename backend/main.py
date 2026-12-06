@@ -3952,7 +3952,6 @@ app.add_middleware(_IconCacheMiddleware)
 # turn it off: guests are on this LAN.
 AIRBNB_GUARD_S = 30
 AIRBNB_REFRESH_S = 120
-AIRBNB_BT_FILE = BASE_DIR / "var" / "airbnb_bt.json"
 airbnb = airbnb_mode.AirbnbMode(BASE_DIR / "var" / "airbnb.json")
 
 
@@ -3972,28 +3971,21 @@ async def _airbnb_silence(reason: str) -> None:
 async def _airbnb_enter() -> None:
     status = airbnb.status()
     _audio("airbnb.on", stay=status.get("current"), override=status.get("override"))
-    if not AIRBNB_BT_FILE.is_file():
-        devices = await bo_link.bluetooth_devices()
-        AIRBNB_BT_FILE.parent.mkdir(parents=True, exist_ok=True)
-        AIRBNB_BT_FILE.write_text(json.dumps([d["address"] for d in devices]), encoding="utf-8")
     await _airbnb_silence("enter")
     quiet = await bo_link.quiet_house()
+    # Guests may use Bluetooth, on the M5 only. The A9 stays closed.
+    quiet["m5BluetoothOpen"] = await bo_link.set_bluetooth_open(BEO_M5_IP, True)
+    quiet["a9BluetoothClosed"] = await bo_link.set_bluetooth_open(BEO_A9_IP, False)
     _audio("airbnb.quiet", **quiet)
     await manager.broadcast({"type": "airbnb", **airbnb.status()})
 
 
 async def _airbnb_exit() -> None:
+    # Bluetooth is closed outside stays. Forget every pairing a guest made.
     forgotten: list[str] = []
-    try:
-        known = set(json.loads(AIRBNB_BT_FILE.read_text(encoding="utf-8")))
-    except Exception:
-        known = None
-    if known is not None:
-        for device in await bo_link.bluetooth_devices():
-            if device["address"] and device["address"] not in known:
-                if await bo_link.forget_bluetooth(device["address"]):
-                    forgotten.append(device["name"] or device["address"])
-        AIRBNB_BT_FILE.unlink(missing_ok=True)
+    for ip in (BEO_M5_IP, BEO_A9_IP):
+        await bo_link.set_bluetooth_open(ip, False)
+        forgotten += await bo_link.forget_all_bluetooth(ip)
     _audio("airbnb.off", forgotten=forgotten)
     await manager.broadcast({"type": "airbnb", **airbnb.status()})
 
