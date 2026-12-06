@@ -545,20 +545,17 @@ class Spotify:
         h = await self._headers()
         if not h:
             return False
-        # Stop whoever is currently making sound (phone leftover, old Connect
-        # session), then the house speaker. 404 = already idle.
-        codes: list[int] = []
-        active = await self._http.put(f"{API}/me/player/pause", headers=h)
-        codes.append(active.status_code)
+        # The account is shared with the garden. Pause only the house speaker,
+        # never "whatever is active", or a home pause stops the garden.
         device_id = await self._target_device_id()
-        if device_id:
-            house = await self._http.put(
-                f"{API}/me/player/pause",
-                headers=h,
-                params={"device_id": device_id},
-            )
-            codes.append(house.status_code)
-        return any(code in (200, 204, 404) for code in codes)
+        if not device_id:
+            return True
+        house = await self._http.put(
+            f"{API}/me/player/pause",
+            headers=h,
+            params={"device_id": device_id},
+        )
+        return house.status_code in (200, 204, 404)
 
     async def _post_player_next(self) -> bool:
         if hub_config.site() == "garden":
@@ -904,13 +901,19 @@ class Spotify:
         h = await self._headers()
         if not h:
             return None
+        # /me/player (not /currently-playing) so we know which device plays.
+        # The account is shared between home and garden: report only our own
+        # device, or each kiosk reads the other site's song as "ours ended"
+        # and starts its next track at home.
         r = await self._http.get(
-            f"{API}/me/player/currently-playing",
+            f"{API}/me/player",
             headers=h,
             params={"additional_types": "episode"},
         )
         if r.status_code == 200:
             data = r.json() if r.content else {}
+            if not self._is_own_device(data.get("device") if isinstance(data, dict) else None):
+                return None
             item = data.get("item") if isinstance(data, dict) else None
             if not isinstance(item, dict):
                 item = {}
@@ -979,6 +982,28 @@ class Spotify:
     def _is_phone_or_computer(device: dict) -> bool:
         kind = str(device.get("type") or "").strip().lower()
         return kind in ("smartphone", "tablet", "computer")
+
+    def _is_own_device(self, device: object) -> bool:
+        """True when this site's player is the one playing.
+
+        Garden: the local Connect endpoint by name. Home: the M5 (cached id,
+        configured name or an M5-looking speaker). Phones, tablets, computers
+        and the other site's player are never ours.
+        """
+        if not isinstance(device, dict):
+            return False
+        name = str(device.get("name") or "").strip().lower()
+        preferred = hub_config.spotify_connect_device().strip().lower()
+        if hub_config.site() == "garden":
+            return bool(preferred) and name == preferred
+        if self._is_phone_or_computer(device):
+            return False
+        device_id = str(device.get("id") or "")
+        if device_id and device_id == self._m5_device_id:
+            return True
+        if preferred and name == preferred:
+            return True
+        return _looks_like_m5(device)
 
     def _remember_m5(self, device_id: str) -> None:
         if not device_id:

@@ -291,21 +291,20 @@ class GardenLocalPlayerTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PauseTargetsHouseTests(unittest.IsolatedAsyncioTestCase):
-    async def test_pause_without_house_speaker_still_stops_active_player(self):
+    async def test_pause_without_house_speaker_touches_nothing(self):
+        # The account is shared with the garden. With no house speaker, a home
+        # pause must not pause whatever is active elsewhere.
         client = _client()
-        put = MagicMock()
-        put.status_code = 204
-        client._http.put = AsyncMock(return_value=put)
+        client._http.put = AsyncMock()
         with (
             patch.object(client, "_headers", AsyncMock(return_value={"Authorization": "Bearer x"})),
             patch.object(client, "_target_device_id", AsyncMock(return_value=None)),
             patch.object(spotify.hub_config, "site", return_value="home"),
         ):
             self.assertTrue(await client.pause())
-        self.assertEqual(client._http.put.call_count, 1)
-        self.assertEqual(client._http.put.call_args.kwargs.get("params"), None)
+        client._http.put.assert_not_called()
 
-    async def test_pause_stops_active_player_then_house_speaker(self):
+    async def test_pause_only_targets_house_speaker(self):
         client = _client()
         put = MagicMock()
         put.status_code = 204
@@ -316,8 +315,62 @@ class PauseTargetsHouseTests(unittest.IsolatedAsyncioTestCase):
             patch.object(spotify.hub_config, "site", return_value="home"),
         ):
             self.assertTrue(await client.pause())
-        self.assertEqual(client._http.put.call_count, 2)
-        self.assertEqual(client._http.put.call_args_list[1].kwargs["params"], {"device_id": "m5"})
+        self.assertEqual(client._http.put.call_count, 1)
+        self.assertEqual(client._http.put.call_args.kwargs["params"], {"device_id": "m5"})
+
+
+def _player(device: dict, uri: str = "spotify:track:garden", playing: bool = True) -> MagicMock:
+    r = MagicMock()
+    r.status_code = 200
+    r.content = b"x"
+    r.json.return_value = {
+        "device": device,
+        "is_playing": playing,
+        "progress_ms": 1000,
+        "item": {"uri": uri, "name": "Song", "duration_ms": 200000, "artists": [{"name": "A"}], "album": {"name": "Al", "images": []}},
+    }
+    return r
+
+
+class NowPlayingOwnDeviceTests(unittest.IsolatedAsyncioTestCase):
+    """Home must only see the house speaker, garden only its own player."""
+
+    async def _now_playing(self, site: str, device: dict, connect_name: str = "") -> dict | None:
+        client = _client()
+        empty_queue = MagicMock()
+        empty_queue.status_code = 200
+        empty_queue.json.return_value = {"queue": []}
+        client._http.get = AsyncMock(side_effect=[_player(device), empty_queue])
+        with (
+            patch.object(client, "_headers", AsyncMock(return_value={"Authorization": "Bearer x"})),
+            patch.object(client, "_garden_now_playing", AsyncMock(return_value=None)),
+            patch.object(spotify.hub_config, "site", return_value=site),
+            patch.object(spotify.hub_config, "spotify_connect_device", return_value=connect_name),
+        ):
+            return await client.now_playing()
+
+    async def test_home_ignores_garden_playback(self):
+        garden = {"id": "g", "name": "Ejdersted Garden", "type": "Speaker"}
+        self.assertIsNone(await self._now_playing("home", garden))
+
+    async def test_home_ignores_a_phone_playing_on_itself(self):
+        phone = {"id": "phone", "name": "iPhone", "type": "Smartphone"}
+        self.assertIsNone(await self._now_playing("home", phone))
+
+    async def test_home_sees_the_m5(self):
+        m5 = {"id": "m5", "name": "Beoplay M5", "type": "Speaker"}
+        row = await self._now_playing("home", m5)
+        self.assertEqual(row["uri"], "spotify:track:garden")
+        self.assertTrue(row["is_playing"])
+
+    async def test_garden_fallback_ignores_the_m5_at_home(self):
+        m5 = {"id": "m5", "name": "Beoplay M5", "type": "Speaker"}
+        self.assertIsNone(await self._now_playing("garden", m5, connect_name="Ejdersted Garden"))
+
+    async def test_garden_fallback_sees_its_own_player(self):
+        garden = {"id": "g", "name": "Ejdersted Garden", "type": "Speaker"}
+        row = await self._now_playing("garden", garden, connect_name="Ejdersted Garden")
+        self.assertEqual(row["uri"], "spotify:track:garden")
 
 
 class PickBestTrackTests(unittest.TestCase):
