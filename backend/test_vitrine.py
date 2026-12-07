@@ -10,6 +10,9 @@ class CommandPayloadTests(unittest.TestCase):
         for mode in vitrine.MODES:
             self.assertEqual(vitrine.command_payload(mode), mode)
 
+    def test_old_word_maps_to_fast(self):
+        self.assertEqual(vitrine.command_payload("glød"), "fast")
+
     def test_strength_is_json(self):
         self.assertEqual(json.loads(vitrine.command_payload("styrke", 30)), {"cmd": "styrke", "value": 30})
 
@@ -22,7 +25,7 @@ class CommandPayloadTests(unittest.TestCase):
 class ParseStatusTests(unittest.TestCase):
     def test_reads_mode_level_online(self):
         raw = b'{"online": true, "state": {"mode": "gl\\u00f8d", "level": 40}}'
-        self.assertEqual(vitrine.parse_status(raw), {"online": True, "mode": "glød", "level": 40})
+        self.assertEqual(vitrine.parse_status(raw), {"online": True, "mode": "fast", "level": 40})
 
     def test_last_will(self):
         self.assertEqual(vitrine.parse_status(b'{"online": false}'), {"online": False, "mode": None, "level": None})

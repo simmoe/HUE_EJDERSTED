@@ -2,7 +2,7 @@
 
 The M5 listens on the private broker (TLS only; port 1883 on that name is the
 school broker, so never use it). Commands go to ``hjem/vitrine`` as one word
-(levende, glød, puls, flimmer, sluk) or JSON ``{"cmd": "styrke", "value": n}``.
+(levende, fast, puls, flimmer, sluk) or JSON ``{"cmd": "styrke", "value": n}``.
 The board keeps its choice across restarts and publishes a retained JSON status
 on ``hjem/vitrine/status`` (last will ``{"online": false}``).
 """
@@ -21,7 +21,9 @@ BROKER = "mqtt-privat.nextservices.dk"
 PORT = 8883
 TOPIC = "hjem/vitrine"
 STATUS_TOPIC = "hjem/vitrine/status"
-MODES = ("levende", "glød", "puls", "flimmer", "sluk")
+MODES = ("levende", "fast", "puls", "flimmer", "sluk")
+# Older app versions called "fast" "glød"; the board still accepts both.
+ALIASES = {"glød": "fast"}
 
 
 def _connect(client: bytes, keepalive: int, timeout: float) -> ssl.SSLSocket:
@@ -45,6 +47,7 @@ def _connect(client: bytes, keepalive: int, timeout: float) -> ssl.SSLSocket:
 def command_payload(cmd: str, value: Any = None) -> str:
     """Validate a kiosk command and return the MQTT payload. Raises ValueError."""
     word = str(cmd or "").strip().lower()
+    word = ALIASES.get(word, word)
     if word in MODES:
         return word
     if word == "styrke":
@@ -76,9 +79,10 @@ def parse_status(raw: bytes | str) -> dict[str, Any]:
         return {}
     state = data.get("state") if isinstance(data.get("state"), dict) else {}
     level = state.get("level")
+    mode = ALIASES.get(state.get("mode"), state.get("mode"))
     return {
         "online": data.get("online") is True,
-        "mode": state.get("mode") if state.get("mode") in MODES else None,
+        "mode": mode if mode in MODES else None,
         "level": level if isinstance(level, int) else None,
     }
 

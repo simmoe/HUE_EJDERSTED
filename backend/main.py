@@ -1793,6 +1793,7 @@ async def vitrine_post(request: Request):
         print(f"[vitrine] publish failed: {exc}", flush=True)
         return JSONResponse({"ok": False, "status": "mqtt"}, status_code=502)
     cmd = str(body.get("cmd")).strip().lower()
+    cmd = vitrine.ALIASES.get(cmd, cmd)
     if cmd == "styrke":
         _vitrine_state["level"] = int(body.get("value"))
     else:

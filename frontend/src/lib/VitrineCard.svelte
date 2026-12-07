@@ -3,10 +3,10 @@
   import Card from '$lib/Card.svelte';
   import VolumeKnob from '$lib/VolumeKnob.svelte';
 
-  type Mode = 'levende' | 'glød' | 'puls' | 'flimmer' | 'sluk';
+  type Mode = 'levende' | 'fast' | 'puls' | 'flimmer' | 'sluk';
   const MODES: { cmd: Mode; label: string }[] = [
     { cmd: 'levende', label: 'levende' },
-    { cmd: 'glød', label: 'glød' },
+    { cmd: 'fast', label: 'fast' },
     { cmd: 'puls', label: 'puls' },
     { cmd: 'flimmer', label: 'flimmer' },
     { cmd: 'sluk', label: 'sluk' },
