@@ -48,6 +48,7 @@ import fossibot_ble
 import air_log
 import fossibot_log
 import gate_light
+import vitrine
 import garden_lights
 import hub_config
 import kiosk_battery
@@ -1026,6 +1027,9 @@ async def lifespan(app: FastAPI):
     )
     kiosk_task = asyncio.create_task(_kiosk_status_loop())
     airbnb_task = asyncio.create_task(_airbnb_loop()) if _airbnb_enabled() else None
+    if hub_config.site() != "garden":
+        _vitrine_stop.clear()
+        vitrine.start_status_watch(_on_vitrine_status, _vitrine_stop)
 
     zc = Zeroconf()
     if hub_config.bo_speakers_enabled():
@@ -1042,6 +1046,7 @@ async def lifespan(app: FastAPI):
 
     poll_task.cancel()
     _gate_stop.set()
+    _vitrine_stop.set()
     if fossibot_task is not None:
         fossibot_task.cancel()
     if air_log_task is not None:
@@ -1744,6 +1749,56 @@ async def gate_scene_post(request: Request):
     except (TypeError, ValueError):
         return JSONResponse({"ok": False, "status": "scene"}, status_code=400)
     return await _set_gate_cycle(scene)
+
+
+# --- Vitrine (display-cabinet M5 at Ejderstedgade) ---------------------------
+
+_vitrine_stop = threading.Event()
+_vitrine_state: dict = {"online": False, "mode": None, "level": None}
+
+
+def _on_vitrine_status(status: dict) -> None:
+    if not status:
+        return
+    # The last will carries only {"online": false}: keep the last known mode.
+    for key in ("mode", "level"):
+        if status.get(key) is not None:
+            _vitrine_state[key] = status[key]
+    _vitrine_state["online"] = bool(status.get("online"))
+
+
+@app.get("/api/vitrine")
+async def vitrine_get():
+    if hub_config.site() == "garden":
+        return JSONResponse({"ok": False, "status": "vitrine"}, status_code=404)
+    return {"ok": True, "modes": list(vitrine.MODES), **_vitrine_state}
+
+
+@app.post("/api/vitrine")
+async def vitrine_post(request: Request):
+    if hub_config.site() == "garden":
+        return JSONResponse({"ok": False, "status": "vitrine"}, status_code=404)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    try:
+        payload = vitrine.command_payload(str(body.get("cmd") or ""), body.get("value"))
+    except (TypeError, ValueError):
+        return JSONResponse({"ok": False, "status": "cmd"}, status_code=400)
+    try:
+        await asyncio.to_thread(vitrine.publish, payload)
+    except OSError as exc:
+        print(f"[vitrine] publish failed: {exc}", flush=True)
+        return JSONResponse({"ok": False, "status": "mqtt"}, status_code=502)
+    cmd = str(body.get("cmd")).strip().lower()
+    if cmd == "styrke":
+        _vitrine_state["level"] = int(body.get("value"))
+    else:
+        _vitrine_state["mode"] = cmd
+    lights_log.log("vitrine", cmd=cmd, value=body.get("value"))
+    return {"ok": True, "modes": list(vitrine.MODES), **_vitrine_state}
 
 
 @app.get("/api/lights")

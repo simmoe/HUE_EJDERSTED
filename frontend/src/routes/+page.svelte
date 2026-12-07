@@ -12,6 +12,7 @@
   import SwitchbotCard from '$lib/SwitchbotCard.svelte';
   import LightsCard from '$lib/LightsCard.svelte';
   import GateCard from '$lib/GateCard.svelte';
+  import VitrineCard from '$lib/VitrineCard.svelte';
   import CoverArt from '$lib/CoverArt.svelte';
   import { showFeedback } from '$lib/feedback.svelte';
   import {
@@ -2486,6 +2487,9 @@
               </button>
             </form>
           </div>
+        {/if}
+        {#if !isGarden()}
+          <VitrineCard />
         {/if}
         {:else if enabled('lights')}
           {#if isGarden()}
