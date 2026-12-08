@@ -15,3 +15,11 @@ Garden power and hardware facts (battery, panel, relay, load, known outages):
 
 Deploy with `scripts/hubctl`. `deploy.sh` and `scripts/quick-deploy-static.sh` still copy to
 `backend/static`, which the hub no longer serves.
+
+## Firebase
+
+Firestore and Storage rules for `ejdersted/**` live only in `personal-assistant/infra/firebase-rules/` (shared project `p5-firebase-eebc1`). This repo has no rule files and never deploys rules.
+
+## Spotify
+
+Home and garden hubs share one Spotify account (Anna's family plan). Simon rejected a paid second account (2026-12-06). Separate home and garden playback in code (device-scoped observation, never auto-advance on another device's playback) and in Airbnb mode (log the M5 out of Spotify Connect). A free unused slot in the family plan is the only account-based option worth mentioning.
