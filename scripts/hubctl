@@ -10,7 +10,7 @@ backend uploads source only and does not move static-id.
 On first backend copy, the Pi copies its live backend/static into served/
 so a later backend copy cannot replace the page.
 static builds a fresh page into served/ and stamps static-id only if
-the uploaded build-id matches HEAD. It refuses when the live page has no
+the uploaded build-id matches HEAD, then reloads the kiosk through the hub's adb. It refuses when the live page has no
 build-id, unless --replace-unstamped is passed.
 """
 
@@ -514,6 +514,11 @@ def cmd_static(args: list[str]) -> None:
                 print(f"✓ static {site} {head[:12]} (first served/, hue restart)")
             else:
                 print(f"✓ static {site} {head[:12]}")
+            # The kiosk keeps the old page until it reloads.
+            if reload_kiosk(site):
+                print(f"✓ kiosk {site} reloaded")
+            else:
+                print(f"! kiosk {site} not reloaded: run hubctl reload {site}")
     finally:
         shutil.rmtree(out.parent, ignore_errors=True)
 
@@ -552,55 +557,46 @@ def _status_serial(body: str) -> str:
 def cmd_reload(args: list[str]) -> None:
     if not args or args[0] not in SITES:
         _die("hubctl reload home|garden")
-    site = args[0]
+    if not reload_kiosk(args[0]):
+        raise SystemExit(1)
+
+
+def _tunnel_cmd(site: str, local: int, remote: int) -> list[str]:
+    """The same ssh login as _ssh_cmd, holding a port forward instead of running a command."""
+    cmd = _ssh_cmd(site, "true")[:-2]
+    return cmd + ["-N", "-o", "ExitOnForwardFailure=yes", "-L", f"{local}:127.0.0.1:{remote}", _host(site)]
+
+
+def reload_kiosk(site: str) -> bool:
+    """Reload the kiosk's Chrome through the hub's own adb, so this Mac needs no adb."""
     kiosk = _http(f"{SITES[site]['url']}/api/kiosk/status", ssl_insecure())
     if '"adb": false' in kiosk or kiosk.startswith("FAIL"):
         print(f"{site} kiosk not on ADB — skip reload")
         print(kiosk)
-        raise SystemExit(1)
+        return False
     adb = _status_serial(kiosk) or SITES[site]["adb"]
-    if site == "home":
-        subprocess.run(["adb", "connect", adb], check=False, capture_output=True)
-        subprocess.run(["adb", "-s", adb, "forward", "--remove", "tcp:9222"], check=False)
-        subprocess.run(
-            ["adb", "-s", adb, "forward", "tcp:9222", "localabstract:chrome_devtools_remote"],
-            check=True,
-        )
-        _cdp_reload(9222, site)
-        return
     remote_adb = (
         f"adb connect {adb} >/dev/null; "
         f"adb -s {adb} forward --remove tcp:9222 >/dev/null 2>&1 || true; "
         f"adb -s {adb} forward tcp:9222 localabstract:chrome_devtools_remote"
     )
-    ok = _ssh(site, remote_adb, check=False)
-    if ok.returncode != 0:
-        print(ok.stderr.decode() if ok.stderr else "adb forward failed")
-        raise SystemExit(1)
-    tunnel = subprocess.Popen(
-        [
-            "ssh",
-            "-o",
-            "BatchMode=yes",
-            "-N",
-            "-L",
-            "9334:127.0.0.1:9222",
-            _host(site),
-        ]
-    )
+    if _ssh_text(site, remote_adb).returncode != 0:
+        print(f"{site}: adb forward on the hub failed — kiosk not reloaded")
+        return False
+    tunnel = subprocess.Popen(_tunnel_cmd(site, 9334, 9222))
     try:
-        time.sleep(1)
-        _cdp_reload(9334, site)
+        time.sleep(1.5)
+        return _cdp_reload(9334, site)
     finally:
         tunnel.terminate()
         tunnel.wait(timeout=3)
 
 
-def _cdp_reload(port: int, label: str) -> None:
+def _cdp_reload(port: int, label: str) -> bool:
     env = os.environ.copy()
     env["HUBCTL_CDP_PORT"] = str(port)
     env["HUBCTL_CDP_LABEL"] = label
-    subprocess.run(
+    return subprocess.run(
         [
             "node",
             "-e",
@@ -637,9 +633,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 })();
 """,
         ],
-        check=True,
+        check=False,
         env=env,
-    )
+    ).returncode == 0
 
 
 def main() -> None:
