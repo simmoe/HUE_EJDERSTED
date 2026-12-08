@@ -18,7 +18,7 @@ Deploy with `scripts/hubctl`. `deploy.sh` and `scripts/quick-deploy-static.sh` s
 
 ## Firebase
 
-Firestore and Storage rules for `ejdersted/**` live only in `personal-assistant/infra/firebase-rules/` (shared project `p5-firebase-eebc1`). This repo has no rule files and never deploys rules.
+This app uses its own Firebase project `p5-diary-ca5f7`, not the shared `p5-firebase-eebc1`. Its Firestore and Storage rules live here (`firestore.rules`, `storage.rules`) and are the only copy; they are not part of `personal-assistant/infra/firebase-rules/`.
 
 ## Spotify
 
