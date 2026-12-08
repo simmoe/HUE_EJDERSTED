@@ -44,15 +44,33 @@ class StampBuildTests(unittest.TestCase):
                 hubctl.stamp_build(page, "not-a-sha")
 
 
+APP_HTML = ROOT / "frontend" / "src" / "app.html"
+
+
 class StampSiteTests(unittest.TestCase):
-    def test_html_root_names_the_hub(self):
+    """The build's index.html carries app.html's head, so the test stamps that."""
+
+    def stamp(self, site):
         with tempfile.TemporaryDirectory() as tmp:
             index = Path(tmp) / "index.html"
-            index.write_text('<html lang="da"><head></head></html>', encoding="utf-8")
-            hubctl.stamp_site(index, "garden")
-            text = index.read_text(encoding="utf-8")
-            self.assertIn('data-hue-site="garden"', text)
-            self.assertNotIn('data-hue-site="home"', text)
+            index.write_text(APP_HTML.read_text(encoding="utf-8"), encoding="utf-8")
+            hubctl.stamp_site(index, site)
+            return index.read_text(encoding="utf-8"), (Path(tmp) / "manifest.json").exists()
+
+    def test_html_root_names_the_hub(self):
+        text, _ = self.stamp("garden")
+        self.assertIn('data-hue-site="garden"', text)
+        self.assertNotIn('data-hue-site="home"', text)
+        self.assertIn("<title>Haven</title>", text)
+
+    def test_home_gets_its_own_name_icons_and_manifest(self):
+        text, manifest = self.stamp("home")
+        self.assertIn('data-hue-site="home"', text)
+        self.assertIn("<title>Ejderstedgade</title>", text)
+        self.assertIn('content="Ejderstedgade"', text)
+        self.assertIn("/ejdersted-icon-v5.png", text)
+        self.assertNotIn("/haven-icon-v4.png", text)
+        self.assertTrue(manifest)
 
 
 class PageCommitTests(unittest.TestCase):
