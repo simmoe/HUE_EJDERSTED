@@ -3,6 +3,7 @@ package dk.ejdersted.havenhome;
 import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -13,15 +14,19 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 
 public class HomeActivity extends Activity {
+    private boolean wide;
     private static final String KIOSK = "https://kolonihave-pi.tail7947c4.ts.net:8443";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Lying on its side the phone is too short for three stacked links: put them in a row.
+        wide = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
+        column.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         column.setBackgroundColor(Color.BLACK);
         column.setGravity(Gravity.CENTER);
         int pad = dp(28);
@@ -29,7 +34,12 @@ public class HomeActivity extends Activity {
         column.addView(link("Trådløs fejlretning", v -> openDebug()));
         column.addView(link("Kiosk", v -> openKiosk()));
         column.addView(link("Kamera", v -> openCamera()));
-        setContentView(column);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(Color.BLACK);
+        scroll.addView(column, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.MATCH_PARENT));
+        setContentView(scroll);
     }
 
     private Button link(String label, View.OnClickListener tap) {
@@ -42,11 +52,12 @@ public class HomeActivity extends Activity {
         button.setBackgroundColor(Color.BLACK);
         button.setGravity(Gravity.CENTER);
         button.setOnClickListener(tap);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(8);
-        params.bottomMargin = dp(8);
+        LinearLayout.LayoutParams params = wide
+                ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                : new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.setMargins(dp(8), dp(8), dp(8), dp(8));
         button.setLayoutParams(params);
         button.setMinHeight(dp(72));
         return button;
