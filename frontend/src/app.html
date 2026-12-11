@@ -134,6 +134,12 @@
 					window.matchMedia('(display-mode: standalone)').matches;
 				if (installed && document.documentElement.getAttribute('data-hue-site') === 'garden') {
 					leave();
+					// The installed app still shows the status bar strip; the first touch hides it.
+					var full = function () {
+						if (document.fullscreenElement || !document.documentElement.requestFullscreen) return;
+						document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(function () {});
+					};
+					document.addEventListener('pointerdown', full, { capture: true });
 					return;
 				}
 				boot.addEventListener('click', leave);
