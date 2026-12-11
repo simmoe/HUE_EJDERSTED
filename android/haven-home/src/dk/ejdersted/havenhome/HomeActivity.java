@@ -25,12 +25,17 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
+import javax.net.ssl.HttpsURLConnection;
+
 /**
  * Black home screen for the garden kiosk phone. Every link says what it is doing
  * underneath, and the debugging and camera links ask the hub whether it worked.
  */
 public class HomeActivity extends Activity {
-    private static final String HUB = "https://kolonihave-pi.tail7947c4.ts.net:8443";
+    private static final String HUB_NAME = "kolonihave-pi.tail7947c4.ts.net";
+    private static final String HUB = "https://" + HUB_NAME + ":8443";
+    // Same Pi on the garden LAN. Works when the phone's Tailscale is down.
+    private static final String HUB_LAN = "https://192.168.8.133:8443";
     private static final int GREEN = Color.rgb(120, 220, 140);
     private static final int GREY = Color.rgb(170, 170, 170);
     private static final int RED = Color.rgb(255, 140, 120);
@@ -231,10 +236,20 @@ public class HomeActivity extends Activity {
 
     // ── Hub ────────────────────────────────────────────────────────────────
 
+    /** LAN first: it needs no Tailscale. The hub's certificate is for its ts.net name. */
     private static JSONObject get(String path) {
+        JSONObject body = get(HUB_LAN + path, true);
+        return body != null ? body : get(HUB + path, false);
+    }
+
+    private static JSONObject get(String url, boolean lan) {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(HUB + path).openConnection();
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            if (lan && conn instanceof HttpsURLConnection) {
+                ((HttpsURLConnection) conn).setHostnameVerifier((host, session) ->
+                        HttpsURLConnection.getDefaultHostnameVerifier().verify(HUB_NAME, session));
+            }
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(8000);
             if (conn.getResponseCode() != 200) return null;
