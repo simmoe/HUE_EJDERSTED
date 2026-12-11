@@ -6,7 +6,9 @@ path as fossibot_garden). GET /api/kiosk/status is the fast local copy.
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -15,6 +17,9 @@ import kiosk_battery
 
 DOC = "ejdersted/kiosk_{site}"
 INTERVAL_S = 60.0
+FIXED_PORT = 5555
+# Wireless debugging listens on a random port in this range after each toggle.
+DEBUG_PORTS = range(30000, 50000)
 
 _cache: dict[str, Any] = {"adb": False, "error": "not probed"}
 
@@ -23,7 +28,7 @@ def cached() -> dict[str, Any]:
     return dict(_cache)
 
 
-def probe(serial: str, *, now: datetime | None = None) -> dict[str, Any]:
+def probe(serial: str, *, now: datetime | None = None, search: bool = True) -> dict[str, Any]:
     stamp = now or datetime.now(tz=timezone.utc)
     if stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=timezone.utc)
@@ -33,6 +38,10 @@ def probe(serial: str, *, now: datetime | None = None) -> dict[str, Any]:
     connect = _run(["adb", "connect", serial], timeout=5.0)
     state = _run(["adb", "-s", serial, "get-state"], timeout=5.0)
     adb = (state.get("out") or "").strip() == "device"
+    if not adb and search:
+        found = recover(serial.rsplit(":", 1)[0])
+        if found:
+            serial, adb, state = found, True, {"out": "device"}
     bat = kiosk_battery.read_via_adb(serial) if adb else None
     error = ""
     if not adb:
@@ -46,6 +55,53 @@ def probe(serial: str, *, now: datetime | None = None) -> dict[str, Any]:
         "charging": None if not bat else bat.get("charging"),
         "error": error,
     }
+
+
+def recover(ip: str) -> str:
+    """Find the phone after wireless debugging was switched on, and pin it to 5555.
+
+    Android picks a new port each time; nobody should have to read it off the
+    phone. Scan for it, connect, then `adb tcpip 5555` so the fixed serial the
+    rest of the hub uses works again until the next reboot.
+    """
+    if not ip:
+        return ""
+    for port in open_ports(ip, DEBUG_PORTS):
+        serial = f"{ip}:{port}"
+        _run(["adb", "connect", serial], timeout=5.0)
+        if _state(serial) != "device":
+            continue
+        _run(["adb", "-s", serial, "tcpip", str(FIXED_PORT)], timeout=8.0)
+        fixed = f"{ip}:{FIXED_PORT}"
+        for _ in range(5):
+            time.sleep(1.0)
+            _run(["adb", "connect", fixed], timeout=5.0)
+            if _state(fixed) == "device":
+                return fixed
+        return serial
+    return ""
+
+
+def open_ports(ip: str, ports: range, *, timeout: float = 0.6) -> list[int]:
+    async def one(port: int, gate: asyncio.Semaphore) -> int | None:
+        async with gate:
+            try:
+                _, writer = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout)
+            except (OSError, asyncio.TimeoutError):
+                return None
+            writer.close()
+            return port
+
+    async def scan() -> list[int]:
+        gate = asyncio.Semaphore(300)
+        found = await asyncio.gather(*(one(port, gate) for port in ports))
+        return [port for port in found if port]
+
+    return asyncio.run(scan())
+
+
+def _state(serial: str) -> str:
+    return (_run(["adb", "-s", serial, "get-state"], timeout=5.0).get("out") or "").strip()
 
 
 def _run(cmd: list[str], *, timeout: float) -> dict[str, str]:
