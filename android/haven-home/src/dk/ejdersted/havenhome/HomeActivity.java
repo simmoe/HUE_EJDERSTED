@@ -121,6 +121,7 @@ public class HomeActivity extends Activity {
         button.setGravity(Gravity.CENTER);
         button.setOnClickListener(tap);
         button.setMinHeight(dp(72));
+        button.setPadding(dp(4), dp(8), dp(4), dp(8));
         return button;
     }
 
