@@ -71,7 +71,7 @@ public class HomeActivity extends Activity {
             rotationApplied = true;
             setRotation(1);
         }
-        row.addView(cell("Trådløs fejlretning", debugStatus, v -> openDebug()));
+        row.addView(cell("Trådløs\nfejlretning", debugStatus, v -> openDebug()));
         row.addView(cell("Kiosk", kioskStatus, v -> openKiosk()));
         row.addView(cell("Kamera", cameraStatus, v -> openCamera()));
         row.addView(cell("Tailscale", tailscaleStatus, v -> openTailscale()));
