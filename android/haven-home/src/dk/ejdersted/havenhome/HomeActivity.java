@@ -115,7 +115,7 @@ public class HomeActivity extends Activity {
         button.setText(label);
         button.setAllCaps(false);
         button.setTextColor(Color.WHITE);
-        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
         button.setTypeface(Typeface.DEFAULT);
         button.setBackgroundColor(Color.rgb(28, 28, 28));
         button.setGravity(Gravity.CENTER);
@@ -126,7 +126,7 @@ public class HomeActivity extends Activity {
 
     private TextView status() {
         TextView text = new TextView(this);
-        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         text.setTextColor(GREY);
         text.setGravity(Gravity.CENTER);
         text.setPadding(0, dp(10), 0, 0);
