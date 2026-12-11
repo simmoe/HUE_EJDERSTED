@@ -82,7 +82,9 @@ def recover(ip: str) -> str:
     return ""
 
 
-def open_ports(ip: str, ports: range, *, timeout: float = 0.6) -> list[int]:
+def open_ports(ip: str, ports: range, *, timeout: float = 2.0) -> list[int]:
+    """The phone drops SYNs to closed ports and the garden Wi-Fi is slow under a
+    burst, so a short timeout misses the open port (0.6 s did). 2 s: ~2 min a scan."""
     async def one(port: int, gate: asyncio.Semaphore) -> int | None:
         async with gate:
             try:
