@@ -2591,7 +2591,7 @@
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    width: min(420px, 72vw);
+    width: min(420px, 72vw, 48vh);
     gap: 18px;
   }
 

@@ -195,12 +195,23 @@ public class HomeActivity extends Activity {
         say(kioskStatus, "Åbner kiosken…", GREY);
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(HUB));
-            intent.setPackage("com.android.chrome");
+            // The installed web app runs fullscreen; a Chrome tab shows the address bar.
+            intent.setPackage(webApp() != null ? webApp() : "com.android.chrome");
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
         } catch (RuntimeException e) {
             say(kioskStatus, "Chrome kunne ikke åbnes", RED);
         }
+    }
+
+    /** Chrome's installed copy of the kiosk page (org.chromium.webapk.*), if any. */
+    private String webApp() {
+        Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(HUB));
+        for (android.content.pm.ResolveInfo info : getPackageManager().queryIntentActivities(view, 0)) {
+            String pkg = info.activityInfo.packageName;
+            if (pkg.startsWith("org.chromium.webapk.")) return pkg;
+        }
+        return null;
     }
 
     // ── Kamera ─────────────────────────────────────────────────────────────

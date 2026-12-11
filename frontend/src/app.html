@@ -38,7 +38,7 @@
 				display: flex;
 				flex-direction: column;
 				align-items: stretch;
-				width: min(420px, 72vw);
+				width: min(420px, 72vw, 48vh);
 				gap: 18px;
 			}
 			#hue-boot-splash .mark-garden {
@@ -127,6 +127,15 @@
 					boot.remove();
 					document.documentElement.setAttribute('data-hue-splash-off', '');
 				};
+				// The garden kiosk opens as an installed app that is already fullscreen,
+				// so the tap-for-fullscreen splash has nothing to do there.
+				var installed =
+					window.matchMedia('(display-mode: fullscreen)').matches ||
+					window.matchMedia('(display-mode: standalone)').matches;
+				if (installed && document.documentElement.getAttribute('data-hue-site') === 'garden') {
+					leave();
+					return;
+				}
 				boot.addEventListener('click', leave);
 				boot.addEventListener('keydown', function (e) {
 					if (e.key === 'Enter' || e.key === ' ') leave();
