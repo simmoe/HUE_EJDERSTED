@@ -35,6 +35,7 @@ Se også `docs/architecture.md`, `docs/home.md` og `docs/garden.md`.
 
 - **Density / DPR:** Én **CSS px** svarer til flere **hardware-pixels** (fx 2×). UI måles i CSS px — derfor færre “enheder” end 1600×720.
 - **Samsung “Skærmstørrelse” / “Skriftstørrelse”** (Indstillinger → Skærm): gør indhold tættere eller luftigere uden at ændre panellets fysiske 720×1600.
+- **Hubben låser density til 320** (`wm density 320` i `/api/kiosk`), så siden får ca. 800 × 360. Samsungs skærmzoom havde sat den til 360 (711 × 320), og så var der ikke plads.
 - **`width=device-width`** i `app.html`: viewport = den logiske bredde Android giver siden — følger systemets density-bucket.
 
 **Tjek på enheden** (Chrome → Fjernfejl / `chrome://inspect`, eller midlertidig `console.log`):  

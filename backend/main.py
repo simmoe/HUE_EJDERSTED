@@ -1983,6 +1983,9 @@ async def trigger_kiosk():
         f"adb -s {serial} shell settings put system accelerometer_rotation 0",
         f"adb -s {serial} shell settings put system user_rotation 1",
         f"adb -s {serial} shell cmd window set-user-rotation lock 1",
+        # Pages are laid out for ~800×360 CSS px (DPR 2). Samsung's screen zoom can raise
+        # the density to 360 (711×320) and crowd every card; pin it to 320.
+        f"adb -s {serial} shell wm density 320",
         f"adb -s {serial} shell settings put system screen_brightness_mode 0",
         f"adb -s {serial} shell settings put system screen_brightness 255",
         # Never turn the screen off (int32 max ms ≈ 24.8 days; Android wraps internally)
