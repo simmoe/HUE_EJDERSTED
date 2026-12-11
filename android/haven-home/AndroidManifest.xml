@@ -5,6 +5,10 @@
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="30" />
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <queries>
+        <package android:name="com.tailscale.ipn" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:label="Haven"

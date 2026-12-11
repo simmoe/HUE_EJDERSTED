@@ -45,6 +45,7 @@ public class HomeActivity extends Activity {
     private TextView debugStatus;
     private TextView kioskStatus;
     private TextView cameraStatus;
+    private TextView tailscaleStatus;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -60,9 +61,11 @@ public class HomeActivity extends Activity {
         debugStatus = status();
         kioskStatus = status();
         cameraStatus = status();
+        tailscaleStatus = status();
         row.addView(cell("Trådløs fejlretning", debugStatus, v -> openDebug()));
         row.addView(cell("Kiosk", kioskStatus, v -> openKiosk()));
         row.addView(cell("Kamera", cameraStatus, v -> openCamera()));
+        row.addView(cell("Tailscale", tailscaleStatus, v -> openTailscale()));
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(Color.BLACK);
@@ -77,6 +80,7 @@ public class HomeActivity extends Activity {
         kioskStatus.setText("");
         checkDebug(false);
         checkCamera(0);
+        checkTailscale();
     }
 
     private LinearLayout cell(String label, TextView status, View.OnClickListener tap) {
@@ -100,7 +104,7 @@ public class HomeActivity extends Activity {
         button.setText(label);
         button.setAllCaps(false);
         button.setTextColor(Color.WHITE);
-        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         button.setTypeface(Typeface.DEFAULT);
         button.setBackgroundColor(Color.rgb(28, 28, 28));
         button.setGravity(Gravity.CENTER);
@@ -232,6 +236,30 @@ public class HomeActivity extends Activity {
         if (s < 7200) return (s / 60) + " min";
         if (s < 172800) return (s / 3600) + " t";
         return (s / 86400) + " dage";
+    }
+
+    // ── Tailscale ──────────────────────────────────────────────────────────
+
+    /** The kiosk page uses the hub's ts.net name, so it only loads while Tailscale is up. */
+    private void checkTailscale() {
+        say(tailscaleStatus, "Tjekker…", GREY);
+        new Thread(() -> {
+            if (get(HUB + "/api/kiosk/status", false) != null) {
+                say(tailscaleStatus, "OK: kiosken kan nå hubben", GREEN);
+            } else {
+                say(tailscaleStatus, "Nede. Tryk for at åbne Tailscale.", RED);
+            }
+        }).start();
+    }
+
+    private void openTailscale() {
+        Intent intent = getPackageManager().getLaunchIntentForPackage("com.tailscale.ipn");
+        if (intent == null) {
+            say(tailscaleStatus, "Tailscale-appen mangler", RED);
+            return;
+        }
+        say(tailscaleStatus, "Åbner Tailscale. Tjek at der står Connected.", GREY);
+        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     // ── Hub ────────────────────────────────────────────────────────────────
