@@ -3,7 +3,6 @@ package dk.ejdersted.havenhome;
 import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
-import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -51,7 +50,9 @@ public class HomeActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         // Lying on its side the phone is too short for three stacked links: put them in a row.
-        wide = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        // Go by the real screen shape: Samsung ignores the landscape request for a home app.
+        android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+        wide = m.widthPixels > m.heightPixels;
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         row.setBackgroundColor(Color.BLACK);
