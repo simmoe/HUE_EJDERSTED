@@ -7,39 +7,87 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.TextView;
 
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+
+/**
+ * Black home screen for the garden kiosk phone. Every link says what it is doing
+ * underneath, and the debugging and camera links ask the hub whether it worked.
+ */
 public class HomeActivity extends Activity {
+    private static final String HUB = "https://kolonihave-pi.tail7947c4.ts.net:8443";
+    private static final int GREEN = Color.rgb(120, 220, 140);
+    private static final int GREY = Color.rgb(170, 170, 170);
+    private static final int RED = Color.rgb(255, 140, 120);
+
+    private final Handler main = new Handler(Looper.getMainLooper());
     private boolean wide;
-    private static final String KIOSK = "https://kolonihave-pi.tail7947c4.ts.net:8443";
+    private TextView debugStatus;
+    private TextView kioskStatus;
+    private TextView cameraStatus;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         // Lying on its side the phone is too short for three stacked links: put them in a row.
         wide = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        column.setBackgroundColor(Color.BLACK);
-        column.setGravity(Gravity.CENTER);
-        int pad = dp(28);
-        column.setPadding(pad, pad, pad, pad);
-        column.addView(link("Trådløs fejlretning", v -> openDebug()));
-        column.addView(link("Kiosk", v -> openKiosk()));
-        column.addView(link("Kamera", v -> openCamera()));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        row.setBackgroundColor(Color.BLACK);
+        row.setGravity(Gravity.CENTER);
+        int pad = dp(20);
+        row.setPadding(pad, pad, pad, pad);
+        debugStatus = status();
+        kioskStatus = status();
+        cameraStatus = status();
+        row.addView(cell("Trådløs fejlretning", debugStatus, v -> openDebug()));
+        row.addView(cell("Kiosk", kioskStatus, v -> openKiosk()));
+        row.addView(cell("Kamera", cameraStatus, v -> openCamera()));
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(Color.BLACK);
-        scroll.addView(column, new ScrollView.LayoutParams(
+        scroll.addView(row, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.MATCH_PARENT));
         setContentView(scroll);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        kioskStatus.setText("");
+        checkDebug(false);
+        checkCamera(0);
+    }
+
+    private LinearLayout cell(String label, TextView status, View.OnClickListener tap) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER);
+        cell.addView(link(label, tap));
+        cell.addView(status);
+        LinearLayout.LayoutParams params = wide
+                ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                : new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.setMargins(dp(8), dp(8), dp(8), dp(8));
+        cell.setLayoutParams(params);
+        return cell;
     }
 
     private Button link(String label, View.OnClickListener tap) {
@@ -49,21 +97,59 @@ public class HomeActivity extends Activity {
         button.setTextColor(Color.WHITE);
         button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
         button.setTypeface(Typeface.DEFAULT);
-        button.setBackgroundColor(Color.BLACK);
+        button.setBackgroundColor(Color.rgb(28, 28, 28));
         button.setGravity(Gravity.CENTER);
         button.setOnClickListener(tap);
-        LinearLayout.LayoutParams params = wide
-                ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                : new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.setMargins(dp(8), dp(8), dp(8), dp(8));
-        button.setLayoutParams(params);
         button.setMinHeight(dp(72));
         return button;
     }
 
+    private TextView status() {
+        TextView text = new TextView(this);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        text.setTextColor(GREY);
+        text.setGravity(Gravity.CENTER);
+        text.setPadding(0, dp(10), 0, 0);
+        text.setMinLines(2);
+        return text;
+    }
+
+    private void say(TextView view, String text, int color) {
+        main.post(() -> {
+            view.setText(text);
+            view.setTextColor(color);
+        });
+    }
+
+    // ── Trådløs fejlretning ────────────────────────────────────────────────
+
     private void openDebug() {
+        checkDebug(true);
+    }
+
+    /** Ask the hub whether it has adb to this phone; open the setting only when it has not. */
+    private void checkDebug(boolean tapped) {
+        say(debugStatus, "Tjekker forbindelsen…", GREY);
+        new Thread(() -> {
+            JSONObject body = get("/api/kiosk/status");
+            if (body != null && body.optBoolean("adb")) {
+                say(debugStatus, "OK: hubben har forbindelse", GREEN);
+                return;
+            }
+            if (body == null) {
+                say(debugStatus, "Kan ikke nå hubben", RED);
+            } else {
+                say(debugStatus, tapped
+                        ? "Slå det til. Hubben finder telefonen inden for et par minutter."
+                        : "Ingen forbindelse. Tryk for at slå det til.", RED);
+            }
+            if (tapped) {
+                main.post(this::openDebugSettings);
+            }
+        }).start();
+    }
+
+    private void openDebugSettings() {
         String[] activities = {
                 "com.android.settings.Settings$WirelessDebuggingActivity",
                 "com.android.settings.development.WirelessDebuggingActivity",
@@ -82,22 +168,86 @@ public class HomeActivity extends Activity {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
+    // ── Kiosk ──────────────────────────────────────────────────────────────
+
     private void openKiosk() {
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(KIOSK));
-        intent.setPackage("com.android.chrome");
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(intent);
+        say(kioskStatus, "Åbner kiosken…", GREY);
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(HUB));
+            intent.setPackage("com.android.chrome");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (RuntimeException e) {
+            say(kioskStatus, "Chrome kunne ikke åbnes", RED);
+        }
     }
 
+    // ── Kamera ─────────────────────────────────────────────────────────────
+
+    /**
+     * Start the camera app's own activity. Starting its camera service directly from
+     * here is refused by Android (a camera service needs its own app in front).
+     */
     private void openCamera() {
-        Intent service = new Intent();
-        service.setComponent(new ComponentName(
-                "dk.ejdersted.gardencamera",
-                "dk.ejdersted.gardencamera.PublisherService"));
-        if (Build.VERSION.SDK_INT >= 26) {
-            startForegroundService(service);
-        } else {
-            startService(service);
+        say(cameraStatus, "Starter kameraet…", GREY);
+        try {
+            Intent intent = new Intent();
+            intent.setComponent(new ComponentName(
+                    "dk.ejdersted.gardencamera", "dk.ejdersted.gardencamera.MainActivity"));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (RuntimeException e) {
+            say(cameraStatus, "Kamera-appen mangler", RED);
+            return;
+        }
+        checkCamera(8000);
+    }
+
+    private void checkCamera(long delayMs) {
+        main.postDelayed(() -> new Thread(() -> {
+            JSONObject body = get("/api/camera/status");
+            if (body == null) {
+                say(cameraStatus, "Kan ikke nå hubben", RED);
+                return;
+            }
+            double age = body.optDouble("age", Double.NaN);
+            if (body.optBoolean("available") && age < 60) {
+                say(cameraStatus, "OK: billede for " + Math.round(age) + " s siden", GREEN);
+            } else if (Double.isNaN(age)) {
+                say(cameraStatus, "Intet billede hos hubben", RED);
+            } else {
+                say(cameraStatus, "Seneste billede er " + ago(age) + " gammelt", RED);
+            }
+        }).start(), delayMs);
+    }
+
+    private static String ago(double seconds) {
+        long s = Math.round(seconds);
+        if (s < 120) return s + " s";
+        if (s < 7200) return (s / 60) + " min";
+        if (s < 172800) return (s / 3600) + " t";
+        return (s / 86400) + " dage";
+    }
+
+    // ── Hub ────────────────────────────────────────────────────────────────
+
+    private static JSONObject get(String path) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(HUB + path).openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(8000);
+            if (conn.getResponseCode() != 200) return null;
+            try (InputStream in = conn.getInputStream()) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                return new JSONObject(out.toString("UTF-8"));
+            }
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 
