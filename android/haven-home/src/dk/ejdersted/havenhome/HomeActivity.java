@@ -45,6 +45,9 @@ public class HomeActivity extends Activity {
     private TextView kioskStatus;
     private TextView cameraStatus;
     private TextView tailscaleStatus;
+    private TextView rotationStatus;
+    // Lock to landscape once per app start, not every time the activity is rebuilt.
+    private static boolean rotationApplied;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -63,10 +66,16 @@ public class HomeActivity extends Activity {
         kioskStatus = status();
         cameraStatus = status();
         tailscaleStatus = status();
+        rotationStatus = status();
+        if (!rotationApplied) {
+            rotationApplied = true;
+            setRotation(1);
+        }
         row.addView(cell("Trådløs fejlretning", debugStatus, v -> openDebug()));
         row.addView(cell("Kiosk", kioskStatus, v -> openKiosk()));
         row.addView(cell("Kamera", cameraStatus, v -> openCamera()));
         row.addView(cell("Tailscale", tailscaleStatus, v -> openTailscale()));
+        row.addView(cell("Rotation", rotationStatus, v -> toggleRotation()));
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(Color.BLACK);
@@ -82,6 +91,7 @@ public class HomeActivity extends Activity {
         checkDebug(false);
         checkCamera(0);
         checkTailscale();
+        showRotation();
     }
 
     private LinearLayout cell(String label, TextView status, View.OnClickListener tap) {
@@ -261,6 +271,35 @@ public class HomeActivity extends Activity {
         }
         say(tailscaleStatus, "Åbner Tailscale. Tjek at der står Connected.", GREY);
         startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
+    // ── Rotation ───────────────────────────────────────────────────────────
+
+    /** 1 = lying on its side (the kiosk), 0 = upright. Auto-rotate stays off. */
+    private boolean setRotation(int rotation) {
+        if (!android.provider.Settings.System.canWrite(this)) {
+            return false;
+        }
+        android.content.ContentResolver r = getContentResolver();
+        android.provider.Settings.System.putInt(r, android.provider.Settings.System.ACCELEROMETER_ROTATION, 0);
+        android.provider.Settings.System.putInt(r, android.provider.Settings.System.USER_ROTATION, rotation);
+        return true;
+    }
+
+    private void toggleRotation() {
+        int now = android.provider.Settings.System.getInt(
+                getContentResolver(), android.provider.Settings.System.USER_ROTATION, 1);
+        if (!setRotation(now == 1 ? 0 : 1)) {
+            say(rotationStatus, "Giv appen lov til at ændre indstillinger", RED);
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                    Uri.parse("package:" + getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }
+    }
+
+    private void showRotation() {
+        int now = android.provider.Settings.System.getInt(
+                getContentResolver(), android.provider.Settings.System.USER_ROTATION, 1);
+        say(rotationStatus, now == 0 ? "Stående. Tryk for liggende." : "Liggende. Tryk for stående.", GREY);
     }
 
     // ── Hub ────────────────────────────────────────────────────────────────
