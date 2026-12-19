@@ -17,6 +17,7 @@ import hub_config
 
 CONFIG_FILE = Path(__file__).parent.parent / "spotify_config.json"
 GEMINI_KEY_FILE = Path(__file__).parent.parent / "gemini_api_key.txt"
+OPENAI_KEY_FILE = Path(__file__).parent.parent / "openai_api_key.txt"
 # Web Playback SDK kræver bl.a. `streaming` + `user-read-private` (melody/check_scope web-playback).
 # Efter scope-ændring: besøg /api/spotify/login én gang så refresh_token får de nye rettigheder.
 SCOPES = (
@@ -31,6 +32,11 @@ API = "https://api.spotify.com/v1"
 # ─── Gemini (LLM-powered radio) ──────────────────────────────────────────────
 # Key: env GEMINI_API_KEY or gemini_api_key in spotify_config.json (never commit keys).
 GEMINI_MODEL = "gemini-2.5-flash"
+# OpenAI is used whenever its key is present; Gemini is the fallback.
+# Key: env OPENAI_API_KEY, openai_api_key.txt or openai_api_key in spotify_config.json.
+OPENAI_MODEL = "gpt-4.1-mini"
+OPENAI_TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe"
+OPENAI_API = "https://api.openai.com/v1"
 
 LISTENER_PROFILE = """\
 A musician and deep listener. Taste is rooted in folk, soul, reggae and the \
@@ -1111,13 +1117,55 @@ class Spotify:
         disk = _load()
         return str(disk.get("gemini_api_key") or "").strip()
 
+    def _openai_api_key(self) -> str:
+        """Env, then openai_api_key.txt (one line, gitignored), then spotify_config.json."""
+        env = os.environ.get("OPENAI_API_KEY", "").strip()
+        if env:
+            return env
+        if OPENAI_KEY_FILE.is_file():
+            try:
+                line = OPENAI_KEY_FILE.read_text(encoding="utf-8").strip().splitlines()
+                if line and not line[0].startswith("#"):
+                    return line[0].strip()
+            except OSError:
+                pass
+        return str(_load().get("openai_api_key") or "").strip()
+
+    def _llm_available(self) -> bool:
+        return bool(self._openai_api_key() or self._gemini_api_key())
+
+    async def _openai_transcribe(self, key: str, audio: bytes, mime_type: str, language: str) -> tuple[bool, str]:
+        ext = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4"}.get(mime_type, "wav")
+        try:
+            response = await self._gemini_http.post(
+                f"{OPENAI_API}/audio/transcriptions",
+                headers={"Authorization": f"Bearer {key}"},
+                data={
+                    "model": OPENAI_TRANSCRIBE_MODEL,
+                    "language": "da" if language.lower().startswith("da") else "en",
+                    "prompt": "A short music voice command. Artist names and song titles may be in any language.",
+                },
+                files={"file": (f"command.{ext}", audio, mime_type)},
+            )
+            if response.status_code != 200:
+                print(f"[OpenAI transcription] error: {response.status_code} {response.text[:300]}")
+                return False, "Tale-API fejlede"
+            text = str(response.json().get("text") or "").strip().strip("`\"' \n")
+            return (True, text) if text else (False, "Ingen tale genkendt")
+        except Exception as exc:
+            print(f"[OpenAI transcription] error: {exc}")
+            return False, "Tale-API fejlede"
+
     async def transcribe_audio(self, audio: bytes, mime_type: str, language: str = "en-US") -> tuple[bool, str]:
-        """Transcribe a short kiosk voice command with the existing Gemini integration."""
-        key = self._gemini_api_key()
-        if not key:
-            return False, "Talegenkendelse mangler Gemini-nøgle"
+        """Transcribe a short kiosk voice command (OpenAI, else Gemini)."""
         if not audio:
             return False, "Tom lydoptagelse"
+        openai_key = self._openai_api_key()
+        if openai_key:
+            return await self._openai_transcribe(openai_key, audio, mime_type, language)
+        key = self._gemini_api_key()
+        if not key:
+            return False, "Talegenkendelse mangler en AI-nøgle"
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{GEMINI_MODEL}:generateContent?key={key}"
@@ -1155,14 +1203,58 @@ class Spotify:
             print(f"[Gemini transcription] error: {exc}")
             return False, "Tale-API fejlede"
 
+    async def _ask_openai_json(self, key: str, prompt: str, temperature: float, schema: dict) -> dict | list | None:
+        def to_openai(node: dict) -> dict:
+            out = {"type": node["type"].lower()}
+            if "properties" in node:
+                props = {k: to_openai(v) for k, v in node["properties"].items()}
+                out["properties"] = props
+                out["required"] = list(props)  # strict mode: every key present, may be ""
+                out["additionalProperties"] = False
+            if "items" in node:
+                out["items"] = to_openai(node["items"])
+            return out
+
+        for attempt in range(2):
+            strict_prompt = prompt
+            if attempt:
+                strict_prompt += (
+                    "\nYour previous response was not valid JSON. Try once more and "
+                    "return only data that conforms exactly to the response schema."
+                )
+            try:
+                r = await self._gemini_http.post(
+                    f"{OPENAI_API}/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={
+                        "model": OPENAI_MODEL,
+                        "temperature": temperature if not attempt else 0.1,
+                        "messages": [{"role": "user", "content": strict_prompt}],
+                        "response_format": {
+                            "type": "json_schema",
+                            "json_schema": {"name": "radio", "strict": True, "schema": to_openai(schema)},
+                        },
+                    },
+                )
+                if r.status_code != 200:
+                    print(f"[OpenAI] error: {r.status_code} {r.text[:200]}")
+                    return None
+                return json.loads(r.json()["choices"][0]["message"]["content"])
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
+                if attempt:
+                    print(f"[OpenAI] invalid JSON: {exc}")
+                    return None
+            except Exception as exc:
+                print(f"[OpenAI] error: {exc}")
+                return None
+        return None
+
     async def _ask_gemini_json(self, prompt: str, temperature: float) -> dict | list | None:
-        """Ask Gemini for JSON without leaking parsing details into radio planning."""
-        key = self._gemini_api_key()
-        if not key:
-            print(
-                "[Gemini] mangler nøgle: sæt GEMINI_API_KEY eller "
-                "gemini_api_key i spotify_config.json"
-            )
+        """Ask the LLM (OpenAI, else Gemini) for JSON without leaking parsing details into radio planning."""
+        openai_key = self._openai_api_key()
+        key = "" if openai_key else self._gemini_api_key()
+        if not key and not openai_key:
+            print("[LLM] mangler nøgle: sæt OPENAI_API_KEY eller openai_api_key.txt")
             return None
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
@@ -1190,6 +1282,8 @@ class Spotify:
             },
             "required": ["tracks"],
         }
+        if openai_key:
+            return await self._ask_openai_json(openai_key, prompt, temperature, schema)
         for attempt in range(2):
             strict_prompt = prompt
             if attempt:
@@ -1235,7 +1329,7 @@ class Spotify:
         local_date: str = "",
     ) -> list[dict]:
         """Plan, then independently edit, a context-aware radio continuation."""
-        if not self._gemini_api_key():
+        if not self._llm_available():
             return []
         if not local_date:
             local_date = datetime.now(ZoneInfo("Europe/Copenhagen")).date().isoformat()
@@ -1351,10 +1445,10 @@ Return exactly {edited_count} tracks so Spotify has a few verified backfills."""
             album_name = str(album.get("name") or "")
             release_date = str(album.get("release_date") or "")
 
-        if not self._gemini_api_key():
+        if not self._llm_available():
             return {
                 "ok": False,
-                "error": "Radio: mangler Gemini-nøgle på serveren (gemini_api_key i spotify_config.json eller GEMINI_API_KEY)",
+                "error": "Radio: mangler AI-nøgle på serveren (openai_api_key.txt eller OPENAI_API_KEY)",
             }
         local_date = datetime.now(ZoneInfo("Europe/Copenhagen")).date().isoformat()
         suggestions = await self._ask_gemini(
