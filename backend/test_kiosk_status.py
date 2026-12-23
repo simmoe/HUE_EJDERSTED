@@ -53,3 +53,49 @@ class RecoverTests(unittest.TestCase):
     def test_nothing_open(self):
         with patch.object(kiosk_status, "open_ports", return_value=[]):
             self.assertEqual(kiosk_status.recover("192.168.8.135"), "")
+
+
+class WatchdogTests(unittest.TestCase):
+    LAUNCHER = "com.sec.android.app.launcher"
+    WEBAPK = "org.chromium.webapk.abc_v2"
+
+    def run_checks(self, screens, packages=None):
+        """One foreground package per probe; am start brings Chrome up."""
+        calls = []
+        state = {"pkg": ""}
+
+        def fake_run(cmd, timeout):
+            calls.append(cmd[-1])
+            if "dumpsys" in cmd[-1]:
+                pkg = state["pkg"]
+                return {"out": f"  mResumedActivity: ActivityRecord{{1a u0 {pkg}/.Main t5}}\n" if pkg else "", "err": ""}
+            if "pm list" in cmd[-1]:
+                return {"out": "".join(f"package:{p}\n" for p in (packages or [self.WEBAPK])), "err": ""}
+            if "am start" in cmd[-1]:
+                state["pkg"] = "com.android.chrome"
+            return {"out": "", "err": ""}
+
+        dog = kiosk_status.Watchdog()
+        results = []
+        with patch.object(kiosk_status, "_run", side_effect=fake_run), patch.object(kiosk_status.time, "sleep"):
+            for screen in screens:
+                state["pkg"] = screen
+                results.append(dog.check("p:5555"))
+        return results, calls
+
+    def test_reopens_on_second_probe_and_taps_the_start_screen(self):
+        results, calls = self.run_checks([self.LAUNCHER, self.LAUNCHER])
+        self.assertEqual(results, [False, True])
+        self.assertTrue(any(c.startswith(f"am start -n {self.WEBAPK}/") for c in calls))
+        self.assertEqual(calls[-1], "input tap 40 40")
+
+    def test_leaves_other_screens_alone(self):
+        for other in ("com.android.chrome", "com.android.settings", "com.velis.apartmentterminal", ""):
+            results, calls = self.run_checks([other, other, self.LAUNCHER, other, self.LAUNCHER])
+            self.assertEqual(results, [False] * 5)
+            self.assertFalse(any("am start" in c for c in calls))
+
+    def test_does_not_guess_between_two_web_apps(self):
+        results, calls = self.run_checks([self.LAUNCHER] * 2, ["org.chromium.webapk.a", "org.chromium.webapk.b"])
+        self.assertEqual(results, [False, False])
+        self.assertFalse(any("am start" in c for c in calls))

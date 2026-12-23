@@ -7,6 +7,7 @@ path as fossibot_garden). GET /api/kiosk/status is the fast local copy.
 from __future__ import annotations
 
 import asyncio
+import re
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -20,6 +21,9 @@ INTERVAL_S = 60.0
 FIXED_PORT = 5555
 # Wireless debugging listens on a random port in this range after each toggle.
 DEBUG_PORTS = range(30000, 50000)
+STOCK_LAUNCHER = "com.sec.android.app.launcher"
+WEBAPK_ACTIVITY = "org.chromium.webapk.shell_apk.h2o.H2OOpaqueMainActivity"
+SPLASH_WAIT_S = 12.0
 
 _cache: dict[str, Any] = {"adb": False, "error": "not probed"}
 
@@ -100,6 +104,54 @@ def open_ports(ip: str, ports: range, *, timeout: float = 2.0) -> list[int]:
         return [port for port in found if port]
 
     return asyncio.run(scan())
+
+
+def resumed_package(serial: str) -> str:
+    """Package on screen, or "" when nothing is resumed (screen off, adb trouble)."""
+    out = _run(["adb", "-s", serial, "shell", "dumpsys activity activities"], timeout=15.0).get("out") or ""
+    match = re.search(r"ResumedActivity: ActivityRecord\{\S+ u\d+ ([\w.]+)/", out)
+    return match.group(1) if match else ""
+
+
+class Watchdog:
+    """Reopen the kiosk page when the phone has fallen back to its home screen.
+
+    Google Play force-stops Chrome when it updates it, and Chrome can crash; either
+    way Android shows the launcher and nothing reopens the page. Only the stock
+    launcher counts: settings, the doorphone app and the garden's own launcher are
+    left alone. Two probes in a row, so passing through the home screen is fine.
+    """
+
+    def __init__(self) -> None:
+        self._seen = 0
+
+    def check(self, serial: str) -> bool:
+        if resumed_package(serial) != STOCK_LAUNCHER:
+            self._seen = 0
+            return False
+        self._seen += 1
+        if self._seen < 2:
+            return False
+        self._seen = 0
+        return relaunch(serial)
+
+
+def relaunch(serial: str) -> bool:
+    listed = _run(["adb", "-s", serial, "shell", "pm list packages org.chromium.webapk."], timeout=10.0)
+    apps = re.findall(r"^package:(org\.chromium\.webapk\.\S+)", listed.get("out") or "", re.M)
+    if len(apps) != 1:
+        print(f"[kiosk] page is closed, but found {len(apps)} installed web apps to open")
+        return False
+    _run(["adb", "-s", serial, "shell", f"am start -n {apps[0]}/{WEBAPK_ACTIVITY}"], timeout=10.0)
+    time.sleep(SPLASH_WAIT_S)
+    if resumed_package(serial) != "com.android.chrome":
+        print("[kiosk] page was closed; reopening it failed")
+        return False
+    # The start screen covers the page and fullscreen needs a touch. The corner is
+    # empty on the page itself, in case the start screen is already gone.
+    _run(["adb", "-s", serial, "shell", "input tap 40 40"], timeout=5.0)
+    print("[kiosk] page was closed; reopened it")
+    return True
 
 
 def _state(serial: str) -> str:

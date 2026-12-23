@@ -327,6 +327,9 @@ curl -X PUT http://192.168.86.188:8080/BeoZone/Zone/Sound/Volume/Speaker/Level \
 ### "Kiosk-telefonen viser gammelt UI"
 → Service worker cache. Bump `hue-vNN` i `frontend/static/sw.js`, byg, deploy, force-stop Chrome.
 
+### "Kiosken er lukket, telefonen viser sin startskærm"
+→ Hubben åbner den selv igen efter 1-2 minutter (`Watchdog` i `backend/kiosk_status.py`). Det sker typisk, når Google Play opdaterer Chrome. Kræver ADB: tjek `"adb": true` i `/api/kiosk/status`. Årsagen ses med `adb shell dumpsys activity exit-info com.android.chrome`.
+
 ### "ADB: device not found"
 → Telefonens trådløse debugging-port skifter. Tjek ny port i Developer Options → Wireless debugging. `adb connect 192.168.86.15:<NY_PORT>`. Verificér med `adb devices`.
 

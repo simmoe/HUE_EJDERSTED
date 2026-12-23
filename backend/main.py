@@ -1903,6 +1903,7 @@ async def _kiosk_status_loop() -> None:
     if not hub_config.feature_enabled("adbKiosk"):
         return
     serial = ADB_SERIAL or ""
+    watchdog = kiosk_status.Watchdog()
     while True:
         try:
             was_up = bool(kiosk_status.cached().get("adb"))
@@ -1913,6 +1914,8 @@ async def _kiosk_status_loop() -> None:
                 # Back after a reboot or a flat battery: rotation and kiosk settings are gone.
                 print(f"[kiosk] adb back on {row.get('serial')}, re-applying kiosk setup")
                 await trigger_kiosk()
+            if row.get("adb"):
+                await asyncio.to_thread(watchdog.check, row["serial"])
             await kiosk_status.persist(
                 row,
                 site=hub_config.site(),
