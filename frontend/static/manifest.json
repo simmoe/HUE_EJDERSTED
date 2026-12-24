@@ -8,7 +8,7 @@
   "theme_color": "#000000",
   "icons": [
     {
-      "src": "/haven-icon-v5.png",
+      "src": "/haven-icon-v6.png",
       "sizes": "180x180",
       "type": "image/png",
       "purpose": "any"
