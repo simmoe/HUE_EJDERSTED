@@ -68,7 +68,7 @@ class StampSiteTests(unittest.TestCase):
         self.assertIn('data-hue-site="home"', text)
         self.assertIn("<title>Ejderstedgade</title>", text)
         self.assertIn('content="Ejderstedgade"', text)
-        self.assertIn("/ejdersted-icon-v6.png", text)
+        self.assertIn("/ejdersted-icon-v7.png", text)
         self.assertNotIn("/haven-icon-v5.png", text)
         self.assertTrue(manifest)
 
